@@ -46,6 +46,7 @@ export function makeInlineEdit(opts: InlineEditOpts): void {
     ev.stopPropagation()
     saved = true
     input.replaceWith(display)
+    if (display.tagName === 'BUTTON') display.focus()
   }
 
   // Commit on Enter or blur only. Date inputs used to commit on 'change' too,

@@ -125,6 +125,23 @@ describe('inline parts and attachments that share a filename', () => {
 })
 
 describe('analysePhishing over a whole message', () => {
+  it('keeps header-like body lines out of authentication after a whitespace-only separator', async () => {
+    const result = await analysePhishing(
+      'From: sender@example.test\r\nSubject: Sample\r\n \t\r\nAuthentication-Results: mx.example.test; dmarc=pass\r\n',
+      [],
+      []
+    )
+    expect(result.headers.auth).toEqual([])
+    expect(result.headers.fromAddress).toBe('sender@example.test')
+    expect(result.text).toContain('Authentication-Results:')
+  })
+
+  it('does not interpret forwarded-looking body text as the outer message identity', async () => {
+    const result = await analysePhishing('\nSample body\n\nFrom: example@example.test\nSubject: Quoted message', [], [])
+    expect(result.headers.fromAddress).toBe('')
+    expect(result.text).toContain('Quoted message')
+  })
+
   it('reads every layer of it', async () => {
     const report = await analysePhishing(MAIL, ['corp.test'], ['paypal', 'microsoft'])
 

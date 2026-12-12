@@ -1,7 +1,7 @@
 import { Menu } from 'obsidian'
 import type { Project, FilterState, StatusConfig, SeverityConfig, VerdictConfig, DueDateFilter } from '../../../types'
 import { collectAllAssignees, collectAllTags, flattenTasks } from '../../../store'
-import { countActiveFilters, matchesFilter } from '../../../store/TaskFilter'
+import { countActiveFilters, createTaskMatcher } from '../../../store/TaskFilter'
 import type { QueryCtx } from '../../../store/QueryParser'
 import { renderFilterDropdown } from '../../FilterDropdown'
 import { ChipButton } from '../../primitives/ChipButton'
@@ -31,8 +31,8 @@ const DUE_LABELS: Record<DueDateFilter, string> = {
 
 export class FilterRow {
   el: HTMLElement
-  private clearBtn: ChipButton | null = null
-  private countEl: HTMLElement | null = null
+  private readonly clearBtn: ChipButton
+  private readonly countEl: HTMLElement
 
   constructor(
     parentEl: HTMLElement,
@@ -40,16 +40,16 @@ export class FilterRow {
   ) {
     this.el = parentEl.createDiv('pm-project-header-filter')
     this.render()
+    this.countEl = this.el.createSpan({ cls: 'pm-filter-match-count', attr: { role: 'status' } })
+    this.clearBtn = new ChipButton(this.el).setLabel('Clear filters').onClick(() => props.onClear())
+    this.refreshResults()
   }
 
   private render(): void {
     this.el.empty()
     const { filter, statuses, severities, verdicts, project } = this.props
 
-    const notify = () => {
-      this.props.onFilterChange()
-      this.updateClearButton()
-    }
+    const notify = this.props.onFilterChange
 
     renderFilterDropdown(
       this.el,
@@ -120,20 +120,18 @@ export class FilterRow {
 
     this.renderDueDateButton(notify)
     this.renderArchivedButton(notify)
-    this.renderMatchCount()
-    this.renderClearButton()
   }
 
-  /** Subtle "N of M" beside the clear affordance, only while something filters. */
-  private renderMatchCount(): void {
-    if (countActiveFilters(this.props.filter) === 0) {
-      this.countEl = null
-      return
-    }
+  refreshResults(): void {
+    const active = countActiveFilters(this.props.filter) > 0
+    this.countEl.hidden = this.clearBtn.el.hidden = !active
+    if (!active) return
     const { project, filter, statuses, queryCtx } = this.props
-    const all = flattenTasks(project.tasks)
-    const n = all.filter(({ task }) => matchesFilter(task, filter, statuses, queryCtx)).length
-    this.countEl = this.el.createSpan({ cls: 'pm-filter-match-count', text: `${n} of ${all.length}` })
+    const all = flattenTasks(project.tasks).filter(({ task }) => filter.showArchived || !task.archived)
+    const matches = createTaskMatcher(filter, statuses, queryCtx)
+    const n = all.filter(({ task }) => matches(task)).length
+    const summary = `${n} of ${all.length} matches`
+    if (this.countEl.textContent !== summary) this.countEl.setText(summary)
   }
 
   private renderDueDateButton(notify: () => void): void {
@@ -171,33 +169,5 @@ export class FilterRow {
       btn.setActive(filter.showArchived)
       notify()
     })
-  }
-
-  private renderClearButton(): void {
-    const count = countActiveFilters(this.props.filter)
-    if (count === 0) {
-      this.clearBtn = null
-      return
-    }
-    this.clearBtn = new ChipButton(this.el).setLabel(`Clear (${count})`).onClick(() => {
-      this.props.onClear()
-    })
-  }
-
-  refreshClearButton(): void {
-    this.updateClearButton()
-  }
-
-  private updateClearButton(): void {
-    if (this.countEl) {
-      this.countEl.remove()
-      this.countEl = null
-    }
-    if (this.clearBtn) {
-      this.clearBtn.el.remove()
-      this.clearBtn = null
-    }
-    this.renderMatchCount()
-    this.renderClearButton()
   }
 }

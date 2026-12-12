@@ -31,8 +31,11 @@ export class SeverityCell {
       : props.task.severity
         ? new Chip(this.el).setLabel(props.task.severity).setVariant('plain').setTooltip('Not in the severity list')
         : new Chip(this.el).setLabel('—').setVariant('plain').setTooltip('Set severity')
+    badge.el.setAttribute('aria-haspopup', 'menu')
+    badge.el.setAttribute('aria-label', `Change severity (${config?.label ?? (props.task.severity || 'None')})`)
     badge.onClick((e) => {
       const menu = new Menu()
+      if (!e.isTrusted) menu.setUseNativeMenu(false)
       menu.addItem((item) =>
         item
           .setTitle('None')

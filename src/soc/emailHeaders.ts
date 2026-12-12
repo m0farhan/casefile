@@ -83,12 +83,12 @@ export interface HeaderAnalysis {
 export function parseHeaderBlock(raw: string): HeaderField[] {
   const out: HeaderField[] = []
   for (const line of raw.replace(/\r\n?/g, '\n').split('\n')) {
-    if (/^[ \t]/.test(line) && out.length) {
-      out[out.length - 1].value += ' ' + line.trim()
-      continue
-    }
     if (!line.trim()) {
       if (out.length) break
+      continue
+    }
+    if (/^[ \t]/.test(line) && out.length) {
+      out[out.length - 1].value += ' ' + line.trim()
       continue
     }
     const match = /^([!-9;-~]+):[ \t]*(.*)$/.exec(line)
@@ -421,8 +421,8 @@ function parseAuth(value: string, arc = false): AuthResult[] {
  * message, and a scan of this raw text ran over every attachment's base64 —
  * most of a second on a 46 MB mail, for a list nothing read.
  */
-export function analyseHeaders(raw: string): HeaderAnalysis {
-  const fields = parseHeaderBlock(raw)
+export function analyseHeaders(input: string | readonly HeaderField[]): HeaderAnalysis {
+  const fields = typeof input === 'string' ? parseHeaderBlock(input) : input
   const rawOf = (name: string): string => fields.find((f) => f.name.toLowerCase() === name)?.value ?? ''
   // Decoded, for display. Never parsed for an address: see addressIn.
   const first = (name: string): string => decodeEncodedWords(rawOf(name))

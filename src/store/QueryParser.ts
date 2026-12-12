@@ -238,7 +238,7 @@ FIELD_MATCHERS.prio = FIELD_MATCHERS.priority
 FIELD_MATCHERS.sev = FIELD_MATCHERS.severity
 
 /** Matchers kept working but deliberately hidden from FIELD_HELP (see comment above). */
-export const HELP_HIDDEN_FIELDS = new Set(['priority', 'prio'])
+export const HELP_HIDDEN_FIELDS = new Set(['priority', 'prio', 'bucket'])
 
 /**
  * One row per query field for the header help popover. Co-located with
@@ -252,7 +252,6 @@ export const FIELD_HELP: { field: string; example: string; hint: string }[] = [
   { field: 'verdict', example: 'verdict:false-positive', hint: 'verdict id' },
   { field: 'assignee', example: 'assignee:me', hint: 'me · name · none' },
   { field: 'tag', example: 'tag:phishing', hint: 'exact tag' },
-  { field: 'bucket', example: 'bucket:this-week', hint: 'backlog bucket' },
   { field: 'progress', example: 'progress:>=50', hint: 'percent 0–100' },
   { field: 'due', example: 'due:overdue', hint: 'keyword, date, or 7d/2w/1m' },
   { field: 'archived', example: 'archived:true', hint: 'true / false' },

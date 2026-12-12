@@ -60,25 +60,16 @@ describe('computeLanes', () => {
     expect(lanes.map((l) => l.label)).toEqual(['Critical', 'Low', 'sev0-custom', 'No severity'])
     expect(lanes[3].tasks.map((t) => t.id)).toEqual(['b'])
   })
-
-  it('groups by bucket in BUCKETS order with No bucket last, skipping empty lanes', () => {
-    const tasks = [
-      task({ id: 'a', bucket: 'none' }),
-      task({ id: 'b', bucket: 'later' }),
-      task({ id: 'c', bucket: 'this-week' })
-    ]
-    const lanes = computeLanes(tasks, 'bucket', noEpic)
-    expect(lanes.map((l) => l.label)).toEqual(['This week', 'Later', 'No bucket'])
-  })
 })
 
 describe('isLaneGroup', () => {
   it('accepts the five groupings and rejects anything else', () => {
-    for (const id of ['none', 'epic', 'assignee', 'severity', 'bucket']) {
+    for (const id of ['none', 'epic', 'assignee', 'severity']) {
       expect(isLaneGroup(id)).toBe(true)
     }
     // 'priority' is the pre-retirement persisted value: it must degrade (to 'none'), not crash.
     expect(isLaneGroup('priority')).toBe(false)
+    expect(isLaneGroup('bucket')).toBe(false)
     expect(isLaneGroup('status')).toBe(false)
     expect(isLaneGroup(undefined)).toBe(false)
   })

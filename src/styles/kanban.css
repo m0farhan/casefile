@@ -22,6 +22,7 @@
   overflow-x: auto;
   overflow-y: hidden;
   box-sizing: border-box;
+  background: var(--gs-canvas);
 }
 
 .pm-kanban-col {
@@ -34,7 +35,7 @@
   height: 100%;
   background: var(--gs-surface-1);
   border: 1px solid var(--gs-hairline);
-  border-radius: var(--radius-m);
+  border-radius: var(--radius-l);
   overflow: hidden;
   transition: border-color 150ms ease-out;
 }
@@ -50,19 +51,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px 8px;
+  padding: 11px 12px 9px;
+  gap: 8px;
 }
-/* Flat Jira-style column header: quiet uppercase label; the status color
-   survives only as the small dot. */
 .pm-kanban-col-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--gs-ink-subtle);
+  color: var(--gs-ink-muted);
 }
 .pm-kanban-col-dot {
   width: 7px;
@@ -82,6 +80,7 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--gs-ink-subtle);
+  font-variant-numeric: tabular-nums;
 }
 
 .pm-kanban-cards {

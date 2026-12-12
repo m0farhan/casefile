@@ -1,7 +1,7 @@
 import { ButtonComponent, Notice, setTooltip } from 'obsidian'
 import type PMPlugin from '../../main'
 import type { FilterState, Project, Task } from '../../types'
-import { matchesFilter } from '../../store/TaskFilter'
+import { createTaskMatcher } from '../../store/TaskFilter'
 import { flattenTasks } from '../../store/TaskTreeOps'
 import { isTerminalStatus, svgEl } from '../../utils'
 import { formatSlaRemaining } from '../../soc/sla'
@@ -52,7 +52,7 @@ export class ReportsView implements SubView {
     const baseline = sinceBaseline(
       flattenTasks(this.project.tasks)
         .map((f) => f.task)
-        .filter((t) => matchesFilter(t, reportFilter, cfg.statuses, queryCtx)),
+        .filter(createTaskMatcher(reportFilter, cfg.statuses, queryCtx)),
       this.project.reportsSince
     )
     const tasks = baseline.counted

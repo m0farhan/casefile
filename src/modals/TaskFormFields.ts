@@ -1,6 +1,5 @@
 import type PMPlugin from '../main'
-import type { IssueBucket, IssueTypeConfig, Project, Task, Recurrence, StatusConfig } from '../types'
-import { BUCKETS } from '../types'
+import type { IssueTypeConfig, Project, Task, Recurrence, StatusConfig } from '../types'
 import { flattenTasks } from '../store/TaskTreeOps'
 import { wouldCreateCycle } from '../store/Scheduler'
 import { renderPropRow } from '../ui/FormField'
@@ -29,6 +28,8 @@ export interface TaskFormFieldsContext {
   /** Hosts without a working parent picker (their setParentId is a no-op) pass
    * false to drop 'Subtask of…' from the merged Type dropdown. Default true. */
   parentPickerEnabled?: boolean
+  statusInHeader?: boolean
+  onStartChange?: () => void
   /** Called after an edit that does not rerender: the multi-selects, whose
    * pickers sit outside the host's DOM, so no input or change event of theirs
    * reaches it. The side panel schedules its autosave here; the modal saves
@@ -192,24 +193,26 @@ export function renderTaskFormFields(container: HTMLElement, ctx: TaskFormFields
 
   // Status | Severity — severity is the single urgency dial, optional on every task type.
   // Only incidents run an SLA clock off it (slaState gates on issueType).
-  renderPropRow(
-    grid,
-    'Status',
-    () => {
-      const cell = createDiv('pm-prop-value')
-      renderSelectControl({
-        container: cell,
-        value: task.status,
-        options: statuses.map((s) => ({ id: s.id, label: s.label, color: s.color, icon: s.icon || undefined })),
-        onChange: (id) => {
-          task.status = id
-          rerender()
-        }
-      })
-      return cell
-    },
-    'circle-dot'
-  )
+  if (!ctx.statusInHeader) {
+    renderPropRow(
+      grid,
+      'Status',
+      () => {
+        const cell = createDiv('pm-prop-value')
+        renderSelectControl({
+          container: cell,
+          value: task.status,
+          options: statuses.map((s) => ({ id: s.id, label: s.label, color: s.color, icon: s.icon || undefined })),
+          onChange: (id) => {
+            task.status = id
+            rerender()
+          }
+        })
+        return cell
+      },
+      'circle-dot'
+    )
+  }
   renderPropRow(
     grid,
     'Severity',
@@ -328,25 +331,6 @@ export function renderTaskFormFields(container: HTMLElement, ctx: TaskFormFields
       'gauge'
     )
   }
-  renderPropRow(
-    grid,
-    'Bucket',
-    () => {
-      const cell = createDiv('pm-prop-value')
-      renderSelectControl({
-        container: cell,
-        value: task.bucket,
-        options: BUCKETS.map((b) => ({ id: b.id, label: b.label })),
-        onChange: (id) => {
-          task.bucket = id as IssueBucket
-          rerender()
-        }
-      })
-      return cell
-    },
-    'inbox'
-  )
-
   // Due (Date for milestones)
   renderPropRow(
     grid,
@@ -381,6 +365,7 @@ export function renderTaskFormFields(container: HTMLElement, ctx: TaskFormFields
           emptyLabel: 'Set start',
           onChange: (v) => {
             task.start = v
+            ctx.onStartChange?.()
             rerender()
           }
         })

@@ -1,5 +1,5 @@
 import { TFile } from 'obsidian'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import type PMPlugin from '../main'
 import { resolveProjectConfig } from '../store/ProjectConfig'
 import {
@@ -15,7 +15,7 @@ import { openProjectModal, openTaskModal } from '../ui/ModalFactory'
 import { ProjectView } from './ProjectView'
 
 /** Every toolbar button built, by its label or tooltip. */
-const buttons: { label: string; click: () => unknown }[] = []
+const buttons: { label: string; click: () => unknown; el: { hidden: boolean } }[] = []
 /** Constructor arguments of each TableView the view built. */
 const tables: unknown[][] = []
 /** Props of each ProjectHeader the view built. */
@@ -28,7 +28,8 @@ vi.mock('obsidian', async (importOriginal) => {
     async setState(): Promise<void> {}
   }
   class Button {
-    entry = { label: '', click: (): unknown => undefined }
+    buttonEl = { hidden: false }
+    entry = { label: '', click: (): unknown => undefined, el: this.buttonEl }
     constructor() {
       buttons.push(this.entry)
     }
@@ -70,11 +71,6 @@ vi.mock('obsidian', async (importOriginal) => {
   })
 })
 vi.mock('../ui/ModalFactory', () => ({ openProjectModal: vi.fn<() => void>(), openTaskModal: vi.fn<() => void>() }))
-vi.mock('../ui/primitives/ViewSwitcher', () => ({
-  ViewSwitcher: class {
-    destroy(): void {}
-  }
-}))
 vi.mock('../ui/composites/ProjectHeader', () => ({
   ProjectHeader: class {
     constructor(_el: unknown, props: Record<string, unknown>) {
@@ -162,7 +158,6 @@ type View = Pick<ProjectView, 'setState' | 'showBoardMenu'> & {
   currentView: ViewMode
   filter: ReturnType<typeof makeDefaultFilter>
   bodyEl: FakeEl
-  titleEl2: FakeEl
   toolbarEl: FakeEl
   ensureInitialized(): void
   loadProject(): Promise<void>
@@ -180,6 +175,7 @@ interface Harness {
   timers: (() => unknown)[]
   saveProject: ReturnType<typeof vi.fn>
   renameProjectFiles: ReturnType<typeof vi.fn>
+  loadProject: ReturnType<typeof vi.fn<(f: TFile) => Promise<Project | null>>>
 }
 
 function harness(projects: Project[]): Harness {
@@ -195,13 +191,16 @@ function harness(projects: Project[]): Harness {
   )
   const saveProject = vi.fn<(p: Project) => Promise<void>>(async () => {})
   const renameProjectFiles = vi.fn<() => Promise<boolean>>(async () => true)
+  const loadProject = vi.fn<(f: TFile) => Promise<Project | null>>(
+    async (f) => projects.find((p) => p.filePath === f.path) ?? null
+  )
   const plugin = {
     settings,
     saveSettings: vi.fn<() => Promise<void>>(async () => {}),
     applyCollapsedState: () => {},
     renameProjectFiles,
     store: {
-      loadProject: async (f: TFile) => projects.find((p) => p.filePath === f.path) ?? null,
+      loadProject,
       configFor: (p: Project) => resolveProjectConfig(p, settings),
       consumeSelfWrite: () => false,
       saveProject
@@ -231,14 +230,15 @@ function harness(projects: Project[]): Harness {
     reloadDebounceTimer: null,
     initialized: false,
     defaultViewAppliedFor: null,
-    lastRenderedView: null
+    lastRenderedView: null,
+    loadRevision: 0
   })
   const timers: (() => unknown)[] = []
   vi.stubGlobal('window', {
     setTimeout: (fn: () => unknown) => timers.push(fn),
     clearTimeout: () => {}
   })
-  return { view, settings, vaultOn, timers, saveProject, renameProjectFiles }
+  return { view, settings, vaultOn, timers, saveProject, renameProjectFiles, loadProject }
 }
 
 const board = (title: string, patch: Partial<Project> = {}): Project =>
@@ -281,6 +281,17 @@ describe('ProjectView filters and saved views', () => {
     expect(p.savedViews[1].filter.statuses).toEqual(['todo', 'in-progress'])
   })
 
+  it('removes a view that failed to save and allows retrying', async () => {
+    const p = board('Queue')
+    const { view, saveProject } = harness([p])
+    await view.setState({ filePath: p.filePath }, {})
+    saveProject.mockRejectedValueOnce(new Error('Vault write failed'))
+    await expect(view.handleSavedViewSave('My triage')).rejects.toThrow('Vault write failed')
+    expect(p.savedViews).toEqual([])
+    await view.handleSavedViewSave('My triage')
+    expect(p.savedViews.map(({ name }) => name)).toEqual(['My triage'])
+  })
+
   it('opens a table saved view with its own sort, from the table or from another view', async () => {
     const saved: SavedView = {
       id: 'v1',
@@ -302,9 +313,50 @@ describe('ProjectView filters and saved views', () => {
     view.handleSavedViewSelect('v1')
     expect(tables[tables.length - 1][5]).toEqual({ sortKey: 'due', sortDir: 'desc' })
   })
+
+  it('keeps the ticket sort after using two other board views', async () => {
+    const saved: SavedView = {
+      id: 'due-first',
+      name: 'Due first',
+      filter: makeDefaultFilter(),
+      sortKey: 'due',
+      sortDir: 'desc',
+      viewMode: 'table'
+    }
+    const p = board('Queue', { savedViews: [saved] })
+    const { view } = harness([p])
+    await view.setState({ filePath: p.filePath }, {})
+    view.handleSavedViewSelect(saved.id)
+    for (const label of ['Board', 'Backlog', 'Table']) {
+      all(view.toolbarEl)
+        .find((el) => el.attrs['aria-label'] === label)
+        ?.on.click?.()
+    }
+    expect(tables.at(-1)?.[5]).toEqual({ sortKey: 'due', sortDir: 'desc' })
+  })
 })
 
 describe('ProjectView paths', () => {
+  it('discards a late load after the user switches to a different board', async () => {
+    const old = board('Old')
+    const next = board('Next')
+    const { view, loadProject } = harness([old, next])
+    let finishLoad: (project: Project) => void = () => {}
+    const pending = new Promise<Project>((resolve) => {
+      finishLoad = resolve
+    })
+    loadProject.mockReturnValueOnce(pending)
+
+    const first = view.setState({ filePath: old.filePath }, {})
+    await view.setState({ filePath: next.filePath }, {})
+    finishLoad(old)
+    await first
+
+    expect(view.project).toBe(next)
+    expect(view.filePath).toBe(next.filePath)
+    expect(tables).toHaveLength(1)
+  })
+
   it('keeps the chosen view mode when its board is renamed, and only then', async () => {
     const a = board('Old')
     const b = board('New')
@@ -332,6 +384,7 @@ describe('ProjectView paths', () => {
     // The board's own note is followed by the plugin (rekeyProjectPath), not reloaded at its old path.
     vaultOn.rename?.(note('Elsewhere/Queue/Queue.md'), p.filePath)
     vaultOn.rename?.(note('Other/Tasks/x.md'), 'Other/Tasks/y.md')
+    vaultOn.create?.(note('Queue/TasksExtra/x.md'))
     expect(timers).toHaveLength(2)
   })
 
@@ -389,15 +442,35 @@ describe('ProjectView board settings', () => {
 })
 
 describe('ProjectView toolbar', () => {
+  it('starts a new case as an incident when that type is available on the board', async () => {
+    const p = board('Queue')
+    const custom = board('Custom', {
+      config: {
+        issueTypes: [DEFAULT_SETTINGS.issueTypes.find((t) => t.id === 'task') ?? DEFAULT_SETTINGS.issueTypes[0]]
+      }
+    })
+    const { view } = harness([p, custom])
+    await view.setState({ filePath: p.filePath }, {})
+    buttons.find((b) => b.label === 'Add case')?.click()
+    expect(vi.mocked(openTaskModal).mock.lastCall?.[2]?.defaults).toEqual({ issueType: 'incident' })
+
+    buttons.length = 0
+    await view.setState({ filePath: custom.filePath }, {})
+    buttons.find((b) => b.label === 'Add case')?.click()
+    expect(vi.mocked(openTaskModal).mock.lastCall?.[2]?.defaults).toBeUndefined()
+  })
+
   it('ignores an emptied or unchanged board title on blur', async () => {
     const p = board('Queue')
     const { view, saveProject, renameProjectFiles } = harness([p])
     await view.setState({ filePath: p.filePath }, {})
-    view.titleEl2.textContent = '   '
-    view.titleEl2.on.blur?.()
-    expect(view.titleEl2.textContent).toBe('Queue')
+    const title = all(view.toolbarEl).find((e) => e.cls === 'pm-toolbar-title')
+    assert(title)
+    title.textContent = '   '
+    title.on.blur?.()
+    expect(title.textContent).toBe('Queue')
     expect(p.title).toBe('Queue')
-    view.titleEl2.on.blur?.()
+    title.on.blur?.()
     expect(p.title).toBe('Queue')
     expect(saveProject).not.toHaveBeenCalled()
     expect(renameProjectFiles).not.toHaveBeenCalled()
@@ -414,13 +487,22 @@ describe('ProjectView toolbar', () => {
     expect(e.stopPropagation).toHaveBeenCalledOnce()
   })
 
-  it('opens a new milestone with no hidden start date', async () => {
+  it('shows the milestone action only in Gantt and opens it with no hidden start date', async () => {
     const p = board('Queue')
     const { view } = harness([p])
     await view.setState({ filePath: p.filePath }, {})
-    view.currentView = 'gantt'
-    view.renderProjectToolbar()
-    buttons.find((b) => b.label === '+ milestone')?.click()
+    const milestone = buttons.find((b) => b.label === 'Add milestone')
+    assert(milestone)
+    expect(milestone.el.hidden).toBe(true)
+    const gantt = all(view.toolbarEl).find((e) => e.attrs['aria-label'] === 'Gantt')
+    gantt?.on.click?.()
+    expect(milestone.el.hidden).toBe(false)
+    expect(gantt?.attrs['aria-pressed']).toBe('true')
+    milestone.click()
     expect(vi.mocked(openTaskModal).mock.calls[0][2]).toMatchObject({ defaults: { type: 'milestone', start: '' } })
+    all(view.toolbarEl)
+      .find((e) => e.attrs['aria-label'] === 'Table')
+      ?.on.click?.()
+    expect(milestone.el.hidden).toBe(true)
   })
 })

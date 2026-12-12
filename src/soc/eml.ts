@@ -26,6 +26,8 @@ import { type HeaderField, decodeEncodedWords, parseHeaderBlock, quotedPrintable
 export interface Attachment {
   filename: string
   contentType: string
+  /** Charset of transfer-decoded text bytes, when applicable. */
+  charset?: string
   /** Bytes after transfer decoding — the true size, not the encoded length. */
   size: number
   bytes: Uint8Array
@@ -231,9 +233,12 @@ function splitHeadersAndBody(raw: string): RawPart {
   // blank line and the first paragraph of the mail is parsed as a header
   // block, which silently loses it and every link in it.
   if (text.startsWith('\n')) return { headers: [], body: text.slice(1) }
-  const blank = text.indexOf('\n\n')
-  if (blank < 0) return { headers: parseHeaderBlock(text), body: '' }
-  return { headers: parseHeaderBlock(text.slice(0, blank + 1)), body: text.slice(blank + 2) }
+  const blank = /\n[ \t]*\n/.exec(text)
+  if (!blank) return { headers: parseHeaderBlock(text), body: '' }
+  return {
+    headers: parseHeaderBlock(text.slice(0, blank.index)),
+    body: text.slice(blank.index + blank[0].length)
+  }
 }
 
 /**
@@ -460,6 +465,7 @@ function walk(part: RawPart, out: Eml, depth: number, into: Forwarded | null): v
   // source, no links, and one unremarkable row under Attachments.
   const attached = /^attachment/i.test(disposition)
   const isAttachment = attached || (Boolean(filename) && !inline)
+  const charset = param(contentType, 'charset')
   const { bytes, exact, failed, hashExact = exact } = decodeBody(part.body, encoding)
   if (failed) {
     out.notes.push(
@@ -471,6 +477,7 @@ function walk(part: RawPart, out: Eml, depth: number, into: Forwarded | null): v
   const attachment: Attachment = {
     filename: filename || '(no filename given)',
     contentType: mime,
+    ...(exact && charset ? { charset } : {}),
     size: bytes.length,
     bytes,
     inline,
@@ -506,7 +513,6 @@ function walk(part: RawPart, out: Eml, depth: number, into: Forwarded | null): v
     return
   }
 
-  const charset = param(contentType, 'charset')
   const text = decodeText(bytes, charset, exact, part.body, out, mime)
   if (!exact && charset && charset.toLowerCase() !== 'utf-8') {
     out.notes.push(`A ${mime} part declared charset ${charset} but was not transfer-encoded, so it may be mangled.`)

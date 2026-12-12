@@ -47,6 +47,7 @@ export function renderTaskRow(
 
   new SelectCell(row, {
     checked: ctx.state.selectedTaskIds.has(task.id),
+    title: task.title,
     onClick: (e) => {
       const cb = e.target as HTMLInputElement
       const checked = cb.checked
@@ -131,13 +132,13 @@ export function renderTaskRow(
   if (task.flagged) {
     // Leads the title cell (before the type icon) — TitleCell exposes el for
     // exactly this kind of rider (renderSlaChip on severityCell precedent).
-    const flagEl = titleCell.el.createSpan({ cls: 'pm-flag-icon' })
+    const flagEl = titleCell.content.createSpan({ cls: 'pm-flag-icon' })
     setIcon(flagEl, 'flag')
     setTooltip(flagEl, 'Flagged')
-    titleCell.el.prepend(flagEl)
+    titleCell.content.prepend(flagEl)
   }
 
-  new StatusCell(row, {
+  const statusCell = new StatusCell(row, {
     task,
     statuses: ctx.statuses,
     onChange: safeAsync(async (status) => {
@@ -149,6 +150,7 @@ export function renderTaskRow(
       await ctx.onRefresh()
     })
   })
+  statusCell.el.addClass('pm-table-status')
 
   // Every board has a severity column; only a case board runs the clock.
   const severityCell = new SeverityCell(row, {
@@ -159,10 +161,11 @@ export function renderTaskRow(
       await ctx.onRefresh()
     })
   })
+  severityCell.el.addClass('pm-table-severity')
   // The SLA countdown rides in the severity cell — severity is what starts the clock.
   if (ctx.boardType !== 'plain') renderSlaChip(severityCell.el, task, ctx.plugin.settings.slaPolicies)
 
-  new AssigneesCell(row, task.assignees)
+  new AssigneesCell(row, task.assignees).el.addClass('pm-table-extra-column')
 
   new DueDateCell(row, {
     task,
@@ -172,14 +175,19 @@ export function renderTaskRow(
       await ctx.plugin.store.scheduleAfterChange(ctx.project, task.id)
       await ctx.onRefresh()
     }
-  })
+  }).el.addClass('pm-table-extra-column')
 
-  new ProgressCell(row, { value: task.progress, color: statusConfig?.color ?? 'var(--interactive-accent)' })
-  new TimeCell(row, { logged: totalLoggedHours(task), estimate: task.timeEstimate ?? 0 })
+  new ProgressCell(row, {
+    value: task.progress,
+    color: statusConfig?.color ?? 'var(--interactive-accent)'
+  }).el.addClass('pm-table-extra-column')
+  new TimeCell(row, { logged: totalLoggedHours(task), estimate: task.timeEstimate ?? 0 }).el.addClass(
+    'pm-table-extra-column'
+  )
 
   for (const cf of ctx.project.customFields) {
     const val = task.customFields[cf.id]
-    new CustomFieldCell(row, val !== undefined ? stringifyCustomValue(val) : '')
+    new CustomFieldCell(row, val !== undefined ? stringifyCustomValue(val) : '').el.addClass('pm-table-extra-column')
   }
 
   new ActionsCell(row, {

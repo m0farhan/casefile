@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import type PMPlugin from '../main'
 import { makeProject, makeTask } from '../types'
-import { openCaseNote, openTaskDetailPanel } from './ModalFactory'
+import { openCaseNote, openTaskModal } from './ModalFactory'
 
-const platform = vi.hoisted(() => ({ isPhone: false }))
+const { platform, openDialog } = vi.hoisted(() => ({
+  platform: { isPhone: false },
+  openDialog: vi.fn<() => void>()
+}))
+vi.mock('../modals/TaskModal', () => ({
+  TaskModal: class {
+    open = openDialog
+  }
+}))
 
 // The import chain (TaskModal, the views) only needs its base classes to exist
 // for `extends`; Platform is the one value these tests set.
@@ -21,7 +29,7 @@ vi.mock('obsidian', async (importOriginal) => {
   })
 })
 
-/** Lets the chained awaits inside openCaseNote and openTaskDetailPanel run out. */
+/** Lets the note and dialog open callbacks finish. */
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
@@ -48,7 +56,7 @@ function workspace(opts: { panelOpen?: boolean; panelParent?: { name: string } }
       return panel
     },
     getMostRecentLeaf: () => front,
-    openLinkText: vi.fn<(path: string) => Promise<void>>((path) => {
+    openLinkText: vi.fn<(path: string, sourcePath: string, newLeaf: boolean) => Promise<void>>((path) => {
       calls.push(`openLinkText ${path}`)
       // Resolves once the new tab holds the note and is in front, as Obsidian's does.
       front = note
@@ -126,32 +134,17 @@ describe('openCaseNote', () => {
   })
 })
 
-describe('openTaskDetailPanel', () => {
-  it('by default the panel takes the focus, as before', async () => {
-    const { plugin, calls } = workspace({ panelOpen: true })
-    openTaskDetailPanel(plugin, project, task.id)
-    await flush()
-    expect(calls).toEqual(['panel.setViewState active=true', 'revealLeaf panel'])
+it('opens an existing ticket in the dialog even with a legacy sidebar preference', async () => {
+  const { plugin, calls } = workspace()
+  Object.assign(plugin, {
+    settings: { openTaskIn: 'panel' },
+    saveSettings: vi.fn<() => Promise<void>>(async () => {}),
+    store: { loadTaskBody: vi.fn<() => Promise<void>>(async () => {}) }
   })
 
-  it('on a phone, an explicit open (Open in sidebar, a board click) still brings the panel up', async () => {
-    platform.isPhone = true
-    try {
-      const { plugin, calls } = workspace({ panelOpen: true })
-      openTaskDetailPanel(plugin, project, task.id)
-      await flush()
-      expect(calls).toEqual(['panel.setViewState active=true', 'revealLeaf panel'])
-    } finally {
-      platform.isPhone = false
-    }
-  })
+  openTaskModal(plugin, project, { task, onSave: () => {} })
+  await flush()
 
-  it('without focus and with nothing in front to give it back to, the panel is still shown', async () => {
-    const { plugin, calls } = workspace({ panelOpen: true })
-    const app = plugin.app as unknown as { workspace: { getMostRecentLeaf: () => null } }
-    app.workspace.getMostRecentLeaf = () => null
-    openTaskDetailPanel(plugin, project, task.id, { focus: false })
-    await flush()
-    expect(calls).toEqual(['panel.setViewState active=false', 'revealLeaf panel'])
-  })
+  expect(openDialog).toHaveBeenCalledOnce()
+  expect(calls).toEqual([])
 })

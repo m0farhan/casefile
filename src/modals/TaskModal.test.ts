@@ -2,6 +2,7 @@ import { type App, TFile } from 'obsidian'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeFakeApp } from '../../test/fakeVault'
 import type PMPlugin from '../main'
+import { today } from '../dates'
 import { ProjectStore } from '../store/ProjectStore'
 import { findTaskById } from '../store/TaskIndex'
 import { guardVerdictOnClose } from '../soc/verdictGuard'
@@ -101,8 +102,16 @@ async function setup(fields: Partial<Task> = {}, settings: PMSettings = DEFAULT_
     await store.insertTask(project, t, null)
     return t
   }
-  const open = (task: Task | null): Harness => {
-    const m = new TaskModal(app as unknown as App, plugin, project, task, null, () => {}) as unknown as Harness
+  const open = (task: Task | null, defaults?: Partial<Task>): Harness => {
+    const m = new TaskModal(
+      app as unknown as App,
+      plugin,
+      project,
+      task,
+      null,
+      () => {},
+      defaults
+    ) as unknown as Harness
     m.contentEl = { empty: () => {} }
     return m
   }
@@ -132,6 +141,36 @@ beforeEach(() => {
   notices.length = 0
   vi.mocked(confirmDialog).mockReset()
   vi.mocked(guardVerdictOnClose).mockReset().mockResolvedValue({})
+})
+
+describe('new ticket start date', () => {
+  it('uses the local day of Create when the draft was opened on an earlier day', async () => {
+    const { open, live } = await setup()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 11, 12, 23, 55))
+      const draft = open(null, { title: 'Overnight draft' })
+      expect(draft.task.start).toBe(today().toString())
+
+      const created = new Date(2026, 11, 13, 0, 5)
+      vi.setSystemTime(created)
+      await draft.persistTask()
+      const saved = live(draft.task.id)
+      expect(saved.start).toBe('2026-12-13')
+      expect(saved.createdAt).toBe(created.toISOString())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an explicit start date and leaves milestones with only their scheduled date', async () => {
+    const { open, live } = await setup()
+    const planned = open(null, { title: 'Planned ticket', start: '2026-12-31' })
+    const milestone = open(null, { title: 'Milestone', type: 'milestone', due: '2026-12-31' })
+    for (const draft of [planned, milestone]) await draft.persistTask()
+    expect(live(planned.task.id).start).toBe('2026-12-31')
+    expect(live(milestone.task.id)).toMatchObject({ start: '', due: '2026-12-31' })
+  })
 })
 
 describe('TaskModal saving', () => {

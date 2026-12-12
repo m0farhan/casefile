@@ -1,17 +1,15 @@
-import { BUCKETS, type SeverityConfig, type Task } from '../types'
+import type { SeverityConfig, Task } from '../types'
 
-export type KanbanLaneGroup = 'none' | 'epic' | 'assignee' | 'severity' | 'bucket'
+export type KanbanLaneGroup = 'none' | 'epic' | 'assignee' | 'severity'
 
 export const LANE_GROUPS: { id: KanbanLaneGroup; label: string }[] = [
   { id: 'none', label: 'None' },
   { id: 'epic', label: 'Epic' },
   { id: 'assignee', label: 'Assignee' },
-  { id: 'severity', label: 'Severity' },
-  { id: 'bucket', label: 'Bucket' }
+  { id: 'severity', label: 'Severity' }
 ]
 
-// A data.json lane setting persisted before the priority→severity swap (kanbanLane:
-// 'priority') fails this guard and degrades to 'none' — never a crash.
+// Retired grouping values fall back to the ungrouped board.
 export function isLaneGroup(value: unknown): value is KanbanLaneGroup {
   return LANE_GROUPS.some((g) => g.id === value)
 }
@@ -76,14 +74,6 @@ export function computeLanes(
       const inCatalog = catalogIds.flatMap((id) => keptLane(byKey, id))
       const extras = [...byKey.values()].filter((l) => l.key !== '' && !catalogIds.includes(l.key))
       return [...inCatalog, ...extras, ...keptLane(byKey, '')]
-    }
-    case 'bucket': {
-      for (const t of tasks) {
-        const cfg = BUCKETS.find((b) => b.id === t.bucket)
-        add(t.bucket, cfg?.label ?? t.bucket, t)
-      }
-      // BUCKETS already lists 'none' ("No bucket") last.
-      return BUCKETS.flatMap((b) => keptLane(byKey, b.id))
     }
   }
 }

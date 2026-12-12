@@ -17,6 +17,11 @@ import { today } from '../dates'
 // `extends`, so bare stand-ins suffice.
 vi.mock('obsidian', async (importOriginal) => {
   const real = await importOriginal<Record<string, unknown>>()
+  real.ItemView = class {
+    setState(): Promise<void> {
+      return Promise.resolve()
+    }
+  }
   // Constructible AND callable stand-in (plain function, not class syntax).
   function Stub(): void {}
   // Proxy so ANY base class the chain extends (ItemView, Modal, SuggestModal,
@@ -141,7 +146,7 @@ interface Panel {
   task: Task
   removedSubtaskIds: string[]
   render(): void
-  loadTask(): Promise<void>
+  setState(state: { projectPath: string; taskId: string }, result: object): Promise<void>
   scheduleSave(): void
   flushPendingSave(): Promise<void>
   persist(): Promise<void>
@@ -167,9 +172,7 @@ async function setup(fields: Partial<Task> = {}, subtaskTitles: string[] = []) {
   panel.app = app as unknown as App
   panel.render = () => {}
   panel.contentEl = { isConnected: true }
-  panel.projectPath = project.filePath
-  panel.taskId = task.id
-  await panel.loadTask()
+  await panel.setState({ projectPath: project.filePath, taskId: task.id }, {})
   const live = (id = task.id): Task => {
     const t = findTaskById(project, id)
     if (!t) throw new Error(`no task ${id}`)
@@ -234,6 +237,60 @@ describe('TaskDetailView saving', () => {
     panel.task.assignees.push('alice')
     await panel.flushPendingSave()
     expect(live().assignees).toEqual(['alice'])
+  })
+
+  it('writes a reverted edit after an in-flight save advances the snapshot', async () => {
+    const { panel, store, onDisk } = await setup({ description: 'Original' })
+    const update = store.updateTask.bind(store)
+    let release: () => void = () => {}
+    vi.spyOn(store, 'updateTask').mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      await update(...args)
+    })
+
+    panel.task.description = 'Temporary edit'
+    const writing = panel.persist()
+    panel.task.description = 'Original'
+    const reverting = panel.flushPendingSave()
+    release()
+    await Promise.all([writing, reverting])
+
+    expect((await onDisk()).description).toBe('Original')
+  })
+
+  it('saves edits made while a case is loading and keeps the last case selected', async () => {
+    const { panel, project, store, onDisk } = await setup()
+    const original = panel.task.id
+    const second = makeTask({ title: 'Second' })
+    const third = makeTask({ title: 'Third' })
+    await store.insertTask(project, second)
+    await store.insertTask(project, third)
+    const load = store.loadTaskBody.bind(store)
+    let release: () => void = () => {}
+    let started: () => void = () => {}
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    vi.spyOn(store, 'loadTaskBody').mockImplementation(async (task) => {
+      if (task.id === second.id) {
+        await new Promise<void>((resolve) => {
+          release = resolve
+          started()
+        })
+      }
+      await load(task)
+    })
+    const slow = panel.setState({ projectPath: project.filePath, taskId: second.id }, {})
+    await waiting
+    expect(panel.task.id).toBe(original)
+    panel.task.description = 'Edited while loading'
+    await panel.setState({ projectPath: project.filePath, taskId: third.id }, {})
+    release()
+    await slow
+    expect(panel.task.id).toBe(third.id)
+    expect((await onDisk()).description).toBe('Edited while loading')
   })
 
   it('the live task never shares the panel arrays: a second tick and an indicator removal both land', async () => {
@@ -503,6 +560,14 @@ describe('TaskDetailView follows the case note in front', () => {
     await Promise.all([first, last, again])
     expect(shown).toHaveLength(1)
   })
+
+  it('cancels a pending case lookup when a regular note comes to the front', async () => {
+    const { panel, second, shown } = await following()
+    const loading = panel.followFile({ path: second.filePath ?? '' })
+    await panel.followFile({ path: 'Notes/plain.md' })
+    await loading
+    expect(shown).toEqual([])
+  })
 })
 
 describe('TaskDetailView shuts its sidebar when a board comes to the front', () => {
@@ -626,7 +691,7 @@ describe('TaskDetailView shuts its sidebar when a board comes to the front', () 
   it('opened from the board, or opened again by hand there, a click back into the board leaves it open', async () => {
     const ctx = await docked()
     ctx.show(ctx.board)
-    ctx.rightSplit.expand() // by hand, or Open in sidebar from the card menu
+    ctx.rightSplit.expand() // opened manually
     ctx.resized()
     ctx.show(ctx.board)
     expect(ctx.rightSplit.collapsed).toBe(false)
@@ -807,12 +872,6 @@ describe('TaskDetailView shuts its sidebar when a board comes to the front', () 
     handlers.get('layout-change')?.()
     relayout(plain, note) // closed: the right pane shows the plain note, not a board
     expect([open.includes(note), rightSplit.collapse.mock.calls.length]).toEqual([false, 0])
-  })
-
-  it('leaves it alone when boards open cases in the side panel', async () => {
-    const { rightSplit, board, show } = await docked({ openTaskIn: 'panel' })
-    show(board)
-    expect(rightSplit.collapse).not.toHaveBeenCalled()
   })
 
   it('leaves it alone when it shows another tab, or the panel sits in the main pane', async () => {

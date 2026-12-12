@@ -25,7 +25,7 @@ export interface ProjectHeaderProps {
 
 export class ProjectHeader {
   el: HTMLElement
-  private filterRowExpanded = false
+  private filterRowExpanded: boolean | null = null
   private primaryRow: PrimaryRow | null = null
   private filterRow: FilterRow | null = null
 
@@ -44,9 +44,9 @@ export class ProjectHeader {
 
   /** In-place sync after the user mutated filter via the header (no full re-render). */
   notifyMutation(): void {
-    this.primaryRow?.refreshVolatile()
     this.syncFilterRowVisibility()
-    this.filterRow?.refreshClearButton()
+    this.primaryRow?.refreshVolatile(this.shouldShowFilterRow())
+    this.filterRow?.refreshResults()
   }
 
   setActiveSavedViewId(id: string | null): void {
@@ -56,20 +56,21 @@ export class ProjectHeader {
 
   private render(): void {
     this.el.empty()
+    this.filterRow = null
     this.primaryRow = new PrimaryRow(this.el, {
       project: this.props.project,
       filter: this.props.filter,
       activeSavedViewId: this.props.activeSavedViewId,
-      filterRowExpanded: this.filterRowExpanded,
+      filterRowExpanded: this.shouldShowFilterRow(),
       onSearchChange: this.props.onFilterChange,
       onSavedViewSelect: this.props.onSavedViewSelect,
       onSavedViewSave: this.props.onSavedViewSave,
       onSavedViewUpdate: this.props.onSavedViewUpdate,
       onSavedViewDelete: this.props.onSavedViewDelete,
       onToggleFilterRow: () => {
-        this.filterRowExpanded = !this.filterRowExpanded
+        this.filterRowExpanded = !this.shouldShowFilterRow()
         this.syncFilterRowVisibility()
-        this.primaryRow?.refreshVolatile()
+        this.primaryRow?.setFilterRowExpanded(this.filterRowExpanded)
       }
     })
 
@@ -102,6 +103,6 @@ export class ProjectHeader {
   }
 
   private shouldShowFilterRow(): boolean {
-    return this.filterRowExpanded || isFilterActive(this.props.filter) || this.props.filter.showArchived
+    return this.filterRowExpanded ?? (isFilterActive(this.props.filter) || this.props.filter.showArchived)
   }
 }

@@ -20,33 +20,45 @@ export interface TitleCellProps {
 
 export class TitleCell {
   el: HTMLTableCellElement
+  readonly content: HTMLElement
 
   constructor(parentRow: HTMLElement, props: TitleCellProps) {
     const { task } = props
-    this.el = parentRow.createEl('td', { cls: 'pm-table-cell-title' })
-    this.el.setCssStyles({ paddingLeft: `${props.depth * 20 + 8}px` })
+    this.el = parentRow.createEl('td', { cls: 'pm-table-cell-title pm-table-ticket' })
+    this.el.setCssProps({ '--pm-ticket-depth': String(props.depth) })
+    this.content = this.el.createDiv('pm-table-ticket-content')
 
     renderIssueTypeIcon(
-      this.el,
+      this.content,
       (props.issueTypes ?? DEFAULT_ISSUE_TYPES).find((t) => t.id === task.issueType),
       { alert: props.alert }
     )
-    if (task.key) renderKeyChip(this.el, task.key)
+    if (task.key) renderKeyChip(this.content, task.key)
 
-    const titleSpan = this.el.createSpan({ text: task.title, cls: 'pm-task-title-text' })
-    titleSpan.addEventListener('click', () => props.onTitleClick())
-    titleSpan.addEventListener('dblclick', (e) => {
+    const title = this.content.createEl('button', {
+      text: task.title,
+      cls: 'pm-task-title-text',
+      attr: { type: 'button', title: task.title, 'aria-keyshortcuts': 'Shift+Enter' }
+    })
+    title.addEventListener('click', () => props.onTitleClick())
+    title.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
+      e.preventDefault()
       e.stopPropagation()
+      if (!e.shiftKey) {
+        props.onTitleClick()
+        return
+      }
       makeInlineEdit({
-        container: this.el,
-        display: titleSpan,
+        container: this.content,
+        display: title,
         inputType: 'text',
         value: task.title,
         onSave: props.onTitleSave
       })
     })
 
-    new IconButton(this.el)
+    const addSubtask = new IconButton(this.content)
       .setIcon('plus')
       .setTooltip('Add subtask')
       .setRevealOnHover(true)
@@ -54,9 +66,10 @@ export class TitleCell {
         e.stopPropagation()
         props.onAddSubtask()
       })
+    addSubtask.el.addClass('pm-table-add-subtask')
 
     if (task.type === 'milestone') {
-      new Chip(this.el)
+      new Chip(this.content)
         .setLabel('M')
         .setVariant('solid')
         .setSize('sm')
@@ -64,7 +77,7 @@ export class TitleCell {
         .setTooltip('Milestone')
     }
     if (task.type === 'subtask') {
-      new Chip(this.el)
+      new Chip(this.content)
         .setLabel('Sub')
         .setVariant('solid')
         .setSize('sm')
@@ -72,7 +85,7 @@ export class TitleCell {
         .setTooltip('Subtask')
     }
     if (task.recurrence) {
-      new Chip(this.el)
+      new Chip(this.content)
         .setLabel('R')
         .setVariant('solid')
         .setSize('sm')
@@ -80,7 +93,7 @@ export class TitleCell {
         .setTooltip('Recurring')
     }
     if (task.archived) {
-      new Chip(this.el)
+      new Chip(this.content)
         .setLabel('Archived')
         .setVariant('solid')
         .setSize('sm')

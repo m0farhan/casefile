@@ -55,10 +55,15 @@ function createBar(container: HTMLElement): HTMLElement {
 function updateBarContent(bar: HTMLElement, ctx: TableContext, onAction: (a: BulkAction) => void): void {
   bar.empty()
   const count = ctx.state.selectedTaskIds.size
+  const visible = new Set(ctx.state.visibleRows.map(({ task }) => task.id))
+  const hidden = [...ctx.state.selectedTaskIds].filter((id) => !visible.has(id)).length
 
   // Left section: count + actions
   const left = bar.createDiv('pm-bulk-bar-left')
-  left.createSpan({ text: `${count} selected`, cls: 'pm-bulk-bar-count' })
+  left.createSpan({
+    text: hidden ? `${count} selected (${hidden} hidden)` : `${count} selected`,
+    cls: 'pm-bulk-bar-count'
+  })
 
   // Status, severity and verdict are applied only through runBulkPatch, never
   // onAction: every bulk status change passes the verdict guard (CP-01) and

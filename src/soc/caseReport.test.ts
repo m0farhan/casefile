@@ -71,7 +71,8 @@ describe('composeCaseReport', () => {
     const md = composeCaseReport(task, ctxFor([task, linked]))
 
     expect(md).toContain('# SOC-12 Phishing email reported')
-    expect(md).toContain('Status In Progress · severity Critical · verdict True Positive · bucket Today · flagged')
+    expect(md).toContain('Status In Progress · severity Critical · verdict True Positive · flagged')
+    expect(md).not.toContain('· bucket')
     expect(md).toContain('- Detected: 2026-07-30 08:00 UTC')
     expect(md).toContain('- Responded: 2026-07-30 08:30 UTC')
     expect(md).toContain('- Contained: 2026-07-30 09:00 UTC')

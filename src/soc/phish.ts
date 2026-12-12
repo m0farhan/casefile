@@ -921,6 +921,8 @@ export function attachmentFacts(attachment: Attachment): string[] {
 export interface AttachmentReport {
   filename: string
   contentType: string
+  /** Charset of transfer-decoded text bytes, when applicable. */
+  charset?: string
   size: number
   /** Hex, or '' when the part could not be decoded — never the empty-file hash. */
   sha256: string
@@ -1220,7 +1222,7 @@ function headerBlockOf(raw: string): string {
 
 export async function analysePhishing(raw: string, owned: string[], brands: string[]): Promise<PhishReport> {
   const eml = parseEml(raw)
-  const headers = analyseHeaders(raw)
+  const headers = analyseHeaders(eml.headers)
   // Each attached message's text is read for links on its own, so every link
   // says which body it came from, and all of them share the one cap.
   const outer = extractLinks(eml.text, eml.html, brands)
@@ -1656,6 +1658,7 @@ async function readAttachment(a: Attachment, owned: string[], media: MessageBudg
   return {
     filename: a.filename,
     contentType: a.contentType,
+    ...(a.charset ? { charset: a.charset } : {}),
     size: a.size,
     sha256: await hashBytes(a.bytes),
     sha1: await hashBytes(a.bytes, 'SHA-1'),

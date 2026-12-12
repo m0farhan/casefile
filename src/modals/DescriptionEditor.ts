@@ -39,6 +39,7 @@ export interface DescriptionEditorContext {
   onNavigateAway?: (() => void) | (() => Promise<boolean>)
   /** Called on every doc change (the detail panel schedules its autosave here). */
   onChange?: () => void
+  state?: DescriptionEditorState
   /**
    * Where a pasted or dropped file is copied: the host's own attach target,
    * as the Evidence section gets. Without one (a new case, which has no note
@@ -48,7 +49,15 @@ export interface DescriptionEditorContext {
 }
 
 export interface DescriptionEditorHandle {
+  getState(): DescriptionEditorState
   destroy(): void
+}
+
+interface DescriptionEditorState {
+  editing: boolean
+  anchor: number
+  head: number
+  focused: boolean
 }
 
 // ── Live-preview decorations ──────────────────────────────────────────────
@@ -246,19 +255,21 @@ export function renderDescriptionEditor(
   const { app, plugin, project, task } = ctx
 
   const descSection = container.createDiv('pm-modal-section pm-modal-desc-section')
-  // The format toolbar (editing) and the Edit button (reading) share the
-  // heading row, so switching modes never adds or removes a row above the
-  // text. The Edit button is also the keyboard way into an existing
-  // description: the preview itself only answers clicks.
-  const descHeader = descSection.createDiv('pm-modal-section-header')
+  const descHeader = descSection.createDiv('pm-modal-section-header pm-desc-header')
   descHeader.createEl('h4', { text: 'Description', cls: 'pm-modal-section-title' })
+  const modes = descHeader.createDiv({
+    cls: 'pm-desc-modes',
+    attr: { role: 'group', 'aria-label': 'Description mode' }
+  })
+  const writeBtn = modes.createEl('button', { text: 'Write', attr: { type: 'button' } })
+  const previewBtn = modes.createEl('button', { text: 'Preview', attr: { type: 'button' } })
   const descToolbar = descHeader.createDiv('pm-desc-toolbar')
-  const editBtn = new IconButton(descHeader).setIcon('pencil').setTooltip('Edit description')
 
   const descPreview = descSection.createDiv('pm-modal-desc-preview')
   const editorWrap = descSection.createDiv('pm-modal-description')
 
   const hasContent = () => task.description.trim().length > 0
+  let editing = ctx.state?.editing ?? !hasContent()
   const sourcePath = task.filePath || project.filePath || ''
 
   let descComp = new Component()
@@ -299,13 +310,12 @@ export function renderDescriptionEditor(
     if (!destroyed && !descPreview.classList.contains('pm-hidden')) void renderPreview()
   }
 
-  const showPreview = () => {
-    if (!hasContent()) return
-    void renderPreview()
-    editorWrap.classList.add('pm-hidden')
-    descToolbar.classList.add('pm-hidden')
-    descPreview.classList.remove('pm-hidden')
-    editBtn.el.classList.remove('pm-hidden')
+  const paintMode = () => {
+    editorWrap.toggleClass('pm-hidden', !editing)
+    descToolbar.toggleClass('pm-hidden', !editing)
+    descPreview.toggleClass('pm-hidden', editing)
+    writeBtn.setAttribute('aria-pressed', String(editing))
+    previewBtn.setAttribute('aria-pressed', String(!editing))
   }
 
   // Right-click on a selection while editing: defang or refang it in place
@@ -349,13 +359,17 @@ export function renderDescriptionEditor(
   const view = new EditorView({
     parent: editorWrap,
     doc: task.description,
+    selection: ctx.state && {
+      anchor: Math.min(ctx.state.anchor, task.description.length),
+      head: Math.min(ctx.state.head, task.description.length)
+    },
     extensions: [
       noteSuggest.extension(),
       history(),
       placeholder('Add a description…'),
       EditorView.lineWrapping,
       // The old textarea spellchecked (browser default); keep that.
-      EditorView.contentAttributes.of({ spellcheck: 'true' }),
+      EditorView.contentAttributes.of({ spellcheck: 'true', 'aria-label': 'Case description' }),
       livePreviewPlugin,
       keymap.of([
         // Format hotkeys first so they win over any default binding.
@@ -423,7 +437,6 @@ export function renderDescriptionEditor(
           const rel = e.relatedTarget as Node | null
           if (rel && noteSuggest.contains(rel)) return false
           noteSuggest.hide()
-          showPreview()
           return false
         }
       })
@@ -444,9 +457,9 @@ export function renderDescriptionEditor(
     view.focus()
   }
   const formatButtons: [string, string, string][] = [
-    ['bold', 'Bold (Cmd+B)', '**'],
-    ['italic', 'Italic (Cmd+I)', '*'],
-    ['code', 'Inline code (Cmd+E)', '`']
+    ['bold', 'Bold', '**'],
+    ['italic', 'Italic', '*'],
+    ['code', 'Inline code', '`']
   ]
   for (const [icon, tip, marker] of formatButtons) {
     const btn = new IconButton(descToolbar).setIcon(icon).setTooltip(tip)
@@ -455,11 +468,7 @@ export function renderDescriptionEditor(
     btn.onClick(() => applyMarker(marker))
   }
 
-  // Playbook insert: incident templates already carry playbook markdown —
-  // surface them here. The button lives in the toolbar, which only exists in
-  // edit mode (showPreview hides it, showEdit reveals it — verified above), so
-  // the read-mode preview needs no extra handling. Templates are snapshotted
-  // at render time, like every other settings read in this section.
+  // Incident templates supply the playbook Markdown in write mode.
   const playbooks = plugin.settings.incidentTemplates.filter((t) => t.bodyMarkdown.trim().length > 0)
   if (playbooks.length > 0) {
     const playbookBtn = new IconButton(descToolbar).setIcon('list-checks').setTooltip('Insert playbook')
@@ -516,31 +525,55 @@ export function renderDescriptionEditor(
     blocks.forEach((el, i) => el.setCssProps({ '--pm-gap': String(gaps[i]) }))
   }
 
-  const renderPreview = async () => {
-    descComp.unload()
-    descComp = new Component()
-    descComp.load()
-    descPreview.empty()
-    await MarkdownRenderer.render(app, scrubRemoteEmbeds(task.description), descPreview, sourcePath, descComp)
-    attachCheckboxListeners()
-    placeLikeSourceLines()
+  let previewQueue = Promise.resolve()
+  let previewRevision = 0
+  const drawPreview = async (previous: Promise<void>, revision: number): Promise<void> => {
+    await previous
+    if (destroyed || editing || revision !== previewRevision) return
+    try {
+      descComp.unload()
+      descComp = new Component()
+      descComp.load()
+      descPreview.empty()
+      if (!hasContent()) {
+        descPreview.setCssProps({ '--pm-trail': '0' })
+        descPreview.createDiv({ cls: 'pm-desc-empty', text: 'No description yet' })
+        return
+      }
+      await MarkdownRenderer.render(app, scrubRemoteEmbeds(task.description), descPreview, sourcePath, descComp)
+      if (destroyed || editing || revision !== previewRevision) return
+      attachCheckboxListeners()
+      placeLikeSourceLines()
+    } catch (error) {
+      if (destroyed || editing || revision !== previewRevision) return
+      console.error('[PM] Description preview failed', error)
+      descPreview.empty()
+      descPreview.createDiv({ cls: 'pm-desc-empty', text: 'Could not render the preview' })
+    }
+  }
+  const renderPreview = () => {
+    previewQueue = drawPreview(previewQueue, ++previewRevision)
+    return previewQueue
   }
 
   const showEdit = (caret?: number, at?: { x: number; y: number }) => {
-    descPreview.classList.add('pm-hidden')
-    editBtn.el.classList.add('pm-hidden')
-    descToolbar.classList.remove('pm-hidden')
-    editorWrap.classList.remove('pm-hidden')
+    editing = true
+    paintMode()
     // Preview-side edits (checkbox toggles) land on task.description only —
     // sync the doc before the editor becomes the source of truth again.
     if (view.state.doc.toString() !== task.description) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: task.description } })
+      const { anchor, head } = view.state.selection.main
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: task.description },
+        selection: { anchor: Math.min(anchor, task.description.length), head: Math.min(head, task.description.length) }
+      })
     }
     if (caret !== undefined) {
       const pos = Math.min(caret, view.state.doc.length)
       view.dispatch({ selection: { anchor: pos } })
     }
     window.setTimeout(() => {
+      if (destroyed || !editing) return
       // The editor lays text out exactly where the preview had it, so the
       // point that was clicked is over the same character in both. Asking the
       // editor for it is exact where mapping rendered text back to markdown
@@ -603,7 +636,13 @@ export function renderDescriptionEditor(
     return current ? sourceOffsetOf(rendered + caret.offset) : undefined
   }
 
-  editBtn.onClick(() => showEdit(task.description.length))
+  writeBtn.addEventListener('click', () => showEdit())
+  previewBtn.addEventListener('click', () => {
+    if (!editing) return
+    editing = false
+    paintMode()
+    void renderPreview()
+  })
 
   const followLink = safeAsync(async (href: string) => {
     // A link to a file still copying resolves to nothing yet, and Obsidian
@@ -651,16 +690,15 @@ export function renderDescriptionEditor(
     showEdit(clickedSourceOffset(e), { x: e.clientX, y: e.clientY })
   })
 
-  if (hasContent()) {
-    editorWrap.classList.add('pm-hidden')
-    descToolbar.classList.add('pm-hidden')
-    void renderPreview()
-  } else {
-    descPreview.classList.add('pm-hidden')
-    editBtn.el.classList.add('pm-hidden')
-  }
+  paintMode()
+  if (!editing) void renderPreview()
+  else if (ctx.state?.focused) showEdit()
 
   return {
+    getState(): DescriptionEditorState {
+      const { anchor, head } = view.state.selection.main
+      return { editing, anchor, head, focused: view.hasFocus }
+    },
     destroy(): void {
       destroyed = true
       descComp.unload()

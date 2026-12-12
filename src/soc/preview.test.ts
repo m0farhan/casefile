@@ -86,6 +86,20 @@ describe('drawableType', () => {
 })
 
 describe('previewText and hexDump', () => {
+  it('holds back a partial UTF-8 character at the byte limit', () => {
+    const bytes = new TextEncoder().encode('A🙂B')
+    expect(previewText(bytes, 3)).toEqual({ text: 'A', truncated: true })
+  })
+
+  it('reports an unsupported charset and falls back to UTF-8', () => {
+    const bytes = new TextEncoder().encode('Café')
+    expect(previewText(bytes, undefined, 'unknown-label')).toEqual({
+      text: 'Café',
+      truncated: false,
+      unsupportedCharset: true
+    })
+  })
+
   it('says when the text was cut', () => {
     const long = new TextEncoder().encode('a'.repeat(100))
     expect(previewText(long, 10)).toEqual({ text: 'aaaaaaaaaa', truncated: true })

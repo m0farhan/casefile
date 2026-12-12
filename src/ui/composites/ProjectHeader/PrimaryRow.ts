@@ -1,9 +1,9 @@
-import { ButtonComponent, Menu } from 'obsidian'
+import { ButtonComponent, Menu, setIcon } from 'obsidian'
 import type { Project, FilterState, SavedView } from '../../../types'
 import { ChipButton } from '../../primitives/ChipButton'
 import { IconButton } from '../../primitives/IconButton'
 import { Popover } from '../../primitives/Popover'
-import { isFilterActive } from '../../../store/TaskFilter'
+import { countActiveFilters } from '../../../store/TaskFilter'
 import { FIELD_HELP, OPERATOR_HELP } from '../../../store/QueryParser'
 import { safeAsync } from '../../../utils'
 
@@ -22,16 +22,30 @@ export interface PrimaryRowProps {
 
 export class PrimaryRow {
   el: HTMLElement
-  private volatileEl: HTMLElement | null = null
+  private readonly volatileEl: HTMLElement
+  private readonly filterToggle: ChipButton
+  private readonly saveViewEl: HTMLElement
 
   constructor(
     parentEl: HTMLElement,
     private props: PrimaryRowProps
   ) {
     this.el = parentEl.createDiv('pm-project-header-primary')
-    this.renderSearchInput()
-    this.renderQueryHelp()
-    this.volatileEl = this.el.createDiv('pm-project-header-actions')
+    const search = this.el.createDiv('pm-project-header-query')
+    const icon = search.createSpan({ cls: 'pm-search-icon', attr: { 'aria-hidden': 'true' } })
+    setIcon(icon, 'search')
+    this.renderSearchInput(search)
+    search.createEl('kbd', { cls: 'pm-search-shortcut', text: '/', attr: { 'aria-hidden': 'true' } })
+    this.renderQueryHelp(search)
+    const actions = this.el.createDiv('pm-project-header-actions')
+    this.volatileEl = actions.createDiv('pm-project-header-views')
+    this.saveViewEl = actions.createDiv('pm-project-header-save-view')
+    this.renderSaveViewAction(this.saveViewEl)
+    this.filterToggle = new ChipButton(actions)
+      .setAriaLabel('Toggle board filters')
+      .onClick(() => this.props.onToggleFilterRow())
+    this.filterToggle.el.addClass('pm-project-header-filter-toggle')
+    this.setFilterRowExpanded(props.filterRowExpanded)
     this.renderVolatile()
   }
 
@@ -40,42 +54,63 @@ export class PrimaryRow {
     this.renderVolatile()
   }
 
-  refreshVolatile(): void {
-    this.renderVolatile()
+  refreshVolatile(filterRowExpanded: boolean): void {
+    this.setFilterRowExpanded(filterRowExpanded)
+  }
+
+  setFilterRowExpanded(expanded: boolean): void {
+    const count = countActiveFilters(this.props.filter)
+    this.saveViewEl.hidden = count === 0
+    this.filterToggle.setLabel(count ? `Filters (${count})` : 'Filters').setActive(expanded)
+    this.filterToggle.el.setAttribute('aria-expanded', String(expanded))
   }
 
   private renderVolatile(): void {
-    if (!this.volatileEl) return
     this.volatileEl.empty()
     this.renderSavedViewPills(this.volatileEl)
-    this.renderSaveViewAction(this.volatileEl)
-    this.renderFilterToggle(this.volatileEl)
   }
 
-  private renderSearchInput(): void {
-    const input = this.el.createEl('input', {
-      type: 'text',
-      placeholder: 'Search tasks…',
-      cls: 'pm-project-header-search'
+  private renderSearchInput(parent: HTMLElement): void {
+    const input = parent.createEl('input', {
+      type: 'search',
+      placeholder: 'Search this board…',
+      cls: 'pm-project-header-search',
+      attr: { 'aria-label': 'Search this board', 'aria-keyshortcuts': '/' }
     })
     input.value = this.props.filter.text
     // Debounced (PS-03): each keystroke used to rebuild the whole board, run a
     // second filter pass for the match count and write data.json.
     let timer: number | null = null
+    const applySearch = () => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = null
+      this.props.filter.text = input.value
+      if (input.isConnected) this.props.onSearchChange()
+    }
     input.addEventListener('input', () => {
       this.props.filter.text = input.value
       if (timer !== null) window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        timer = null
-        this.props.onSearchChange()
-      }, 150)
+      timer = window.setTimeout(applySearch, 150)
+    })
+    input.addEventListener('keydown', (event) => {
+      if (event.isComposing) return
+      if (event.key === 'Enter' && timer !== null) {
+        event.preventDefault()
+        applySearch()
+      }
+      if (event.key === 'Escape' && input.value) {
+        event.preventDefault()
+        event.stopPropagation()
+        input.value = ''
+        applySearch()
+      }
     })
   }
 
   /** '?' beside the search box: the query grammar, one row per field, examples selectable in one click. */
-  private renderQueryHelp(): void {
+  private renderQueryHelp(parent: HTMLElement): void {
     let pop: Popover | null = null
-    const btn = new IconButton(this.el).setIcon('help-circle').setTooltip('Query syntax')
+    const btn = new IconButton(parent).setIcon('help-circle').setTooltip('Query syntax')
     btn.el.addClass('pm-query-help-btn')
     btn.onClick(() => {
       if (pop?.isOpen) {
@@ -143,9 +178,7 @@ export class PrimaryRow {
   }
 
   private renderSaveViewAction(parent: HTMLElement): void {
-    if (!isFilterActive(this.props.filter) && !this.props.filter.showArchived) return
-
-    const saveBtn = new ButtonComponent(parent).setButtonText('+ save view')
+    const saveBtn = new ButtonComponent(parent).setButtonText('Save view')
     saveBtn.onClick(() => this.beginInlineSave(parent, saveBtn))
   }
 
@@ -160,19 +193,29 @@ export class PrimaryRow {
     input.focus()
 
     let committed = false
+    let busy = false
     const restore = () => {
       wrapper.remove()
       saveBtn.buttonEl.removeClass('pm-hidden')
     }
     const commit = safeAsync(async () => {
-      if (committed) return
-      committed = true
+      if (committed || busy) return
       const name = input.value.trim()
       if (!name) {
+        committed = true
         restore()
         return
       }
-      await this.props.onSavedViewSave(name)
+      busy = true
+      input.readOnly = true
+      try {
+        await this.props.onSavedViewSave(name)
+        committed = true
+        restore()
+      } finally {
+        busy = false
+        input.readOnly = false
+      }
     })
 
     input.addEventListener('keydown', (e) => {
@@ -180,26 +223,16 @@ export class PrimaryRow {
         e.preventDefault()
         commit()
       } else if (e.key === 'Escape') {
+        e.stopPropagation()
+        if (busy) return
+        committed = true
         restore()
+        saveBtn.buttonEl.focus()
       }
     })
     input.addEventListener('blur', () => {
       if (input.value.trim()) commit()
       else restore()
     })
-  }
-
-  private renderFilterToggle(parent: HTMLElement): void {
-    const isFilterRowVisible =
-      this.props.filterRowExpanded || isFilterActive(this.props.filter) || this.props.filter.showArchived
-    const btn = new ChipButton(parent)
-      .setLabel('Filter')
-      .setShape('pill')
-      .setActive(isFilterRowVisible)
-      .setAriaLabel('Toggle filter row')
-      .onClick(() => {
-        this.props.onToggleFilterRow()
-      })
-    btn.el.addClass('pm-project-header-filter-toggle')
   }
 }

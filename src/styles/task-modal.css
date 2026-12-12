@@ -163,33 +163,17 @@
   gap: 2px;
 }
 
-/* The description edits in place in a CodeMirror view: transparent until
-   hover or focus paints a subtle background and border; focus deepens the
-   border. Auto height, wrapped lines (EditorView.lineWrapping); the default
-   cm-focused dotted outline is suppressed in favor of the shared focus ring.
-   Its size, font and live-preview marks live in task-editor.css, which sets
-   the editor and the preview from one set of rules. */
 .pm-modal-description {
   width: 100%;
   box-sizing: border-box;
 }
 .pm-modal-description .cm-editor {
-  box-sizing: border-box;
-  border: 1px solid transparent;
-  border-radius: var(--radius-s);
-  background: transparent;
   color: var(--text-normal);
-}
-.pm-modal-description .cm-editor:hover,
-.pm-modal-description .cm-editor.cm-focused {
-  background: var(--background-modifier-hover);
-  border-color: var(--background-modifier-border);
-  box-shadow: none;
-  outline: none;
 }
 .pm-modal-description .cm-editor.cm-focused {
   border-color: var(--gs-hairline-strong);
   box-shadow: var(--gs-focus-ring);
+  outline: none;
 }
 .pm-modal-description .cm-scroller {
   font-family: inherit;
@@ -576,6 +560,10 @@ button.pm-verdict-cancel:hover {
   flex: 0 0 auto;
   min-height: 96px;
 }
+.pm-phish-view > .pm-headers-input.pm-phish-input--file-loaded {
+  height: 40px;
+  min-height: 40px;
+}
 /* The modal capped the report at 54vh because it shared the screen with a
    dialog frame. In a tab that cap only wastes the space it was opened for. */
 .pm-phish-view > .pm-headers-out {
@@ -601,6 +589,35 @@ button.pm-verdict-cancel:hover {
 .pm-phish-view .pm-headers-pre {
   max-height: 50vh;
 }
+.pm-phish-view .pm-phish-body-text {
+  margin-block: 6px;
+  padding: 12px;
+  line-height: 1.55;
+}
+.pm-phish-body-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.pm-phish-source > summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 5px;
+  color: var(--gs-ink);
+}
+.pm-phish-read-body {
+  margin-top: 8px;
+}
+.pm-phish-attachment-preview {
+  margin-block: 10px;
+  min-width: 0;
+}
+.pm-phish-view .pm-phish-attachment-preview > .pm-headers-pre {
+  margin-block: 4px;
+  max-height: min(220px, 42vh);
+  background: var(--gs-surface-1);
+}
 .pm-phish-view .pm-att-image {
   max-height: 60vh;
 }
@@ -621,8 +638,77 @@ button.pm-verdict-cancel:hover {
   flex: 0 0 auto;
   overflow-wrap: break-word;
 }
-.pm-phish-view > .pm-phish-loaded:empty {
+.pm-phish-view > :is(.pm-phish-loaded, .pm-phish-read-status):empty {
   display: none;
+}
+.pm-phish-view > .pm-phish-read-status {
+  flex: 0 0 auto;
+}
+.pm-phish-triage-heading {
+  margin-block: 10px 14px;
+  overflow-wrap: anywhere;
+}
+.pm-phish-triage-heading h3 {
+  margin-block: 0 4px;
+  color: var(--gs-ink);
+  font-size: 19px;
+}
+.pm-phish-triage-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 8px;
+}
+.pm-phish-triage-links .pm-phish-triage-link {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+  height: auto;
+  padding: 9px 12px;
+  background: var(--gs-surface-2);
+  border: 1px solid var(--gs-hairline);
+  box-shadow: none;
+  text-align: left;
+  white-space: normal;
+}
+.pm-phish-triage-links .pm-phish-triage-link:hover {
+  border-color: var(--gs-accent);
+  background: var(--gs-surface-3);
+}
+.pm-phish-triage-count {
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pm-phish-triage-extra {
+  color: var(--gs-ink-subtle);
+  font-size: 11px;
+}
+.pm-phish-triage-section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--gs-hairline);
+}
+.pm-phish-triage-section h4 {
+  margin: 0 0 5px;
+  font-size: 14px;
+}
+.pm-phish-triage-section ul {
+  margin: 5px 0 0;
+  padding-inline-start: 20px;
+}
+.pm-phish-triage-section li + li {
+  margin-top: 4px;
+}
+.pm-phish-triage-claim {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding-top: 6px;
+}
+.pm-phish-triage-claim .pm-headers-by {
+  overflow-wrap: anywhere;
 }
 
 /* The analysis is what gets read; the paste box is a doorway.

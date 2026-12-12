@@ -1,18 +1,13 @@
 import { App, ButtonComponent, ExtraButtonComponent, Menu, Modal, Notice, setIcon, setTooltip, TFile } from 'obsidian'
 import { sightingsIndex } from '../soc/ioc'
+import { Temporal } from '../dates'
 import type PMPlugin from '../main'
 import { type Project, type Task, makeTask } from '../types'
 import { flattenTasks } from '../store/TaskTreeOps'
 import { TaskFileNameConflictError } from '../store'
 import { isNameableTitle } from '../store/ProjectStore'
 import { safeAsync, getDefaultStatusId, getDefaultPriorityId } from '../utils'
-import {
-  confirmDialog,
-  openCaseNote,
-  openIndicatorSearch,
-  openTaskDetailPanel,
-  openTaskModal
-} from '../ui/ModalFactory'
+import { confirmDialog, openCaseNote, openIndicatorSearch, openTaskModal } from '../ui/ModalFactory'
 import { findTaskById } from '../store/TaskIndex'
 import { renderIssueTypeIcon, renderKeyChip } from '../ui/composites/issueMeta'
 import { renderStatusBadge } from '../ui/StatusBadge'
@@ -41,6 +36,7 @@ export const BOARD_REFUSAL = 'Not adding "'
 export class TaskModal extends Modal {
   private task: Task
   private isNew: boolean
+  private startWasSpecified = false
   private originalParentId: string | null
   /** Live status at open time — the verdict guard runs only when the save changes it. */
   private originalStatus: string
@@ -65,6 +61,7 @@ export class TaskModal extends Modal {
   private originalJson: string | null = null
   private persistPromise: Promise<void> | null = null
   private descEditor: DescriptionEditorHandle | null = null
+  private toolsOpen = false
   private commentsSection: CommentsSectionHandle | null = null
   private shownExtras = new Set<string>()
   /** Half-typed comment, hoisted across rerenders (the composer's DOM dies on every render). */
@@ -123,6 +120,7 @@ export class TaskModal extends Modal {
         ...defaults
       })
       this.isNew = true
+      this.startWasSpecified = defaults?.start !== undefined && defaults.type !== 'milestone'
     }
     this.originalParentId = this.parentId
     this.originalStatus = this.task.status
@@ -335,6 +333,13 @@ export class TaskModal extends Modal {
     // top-level task typed 'subtask' confuses every tree walk downstream.
     if (this.task.type === 'subtask' && this.parentId == null) this.task.type = 'task'
     if (this.isNew) {
+      // The form suggests today at open, but a draft can stay open across midnight.
+      // Use one local timestamp for the actual creation day and the saved timestamps.
+      const created = Temporal.Now.zonedDateTimeISO()
+      this.task.createdAt = created.toInstant().toString({ smallestUnit: 'millisecond' })
+      this.task.updatedAt = this.task.createdAt
+      if (this.task.type === 'milestone') this.task.start = ''
+      else if (!this.startWasSpecified) this.task.start = created.toPlainDate().toString()
       await this.plugin.store.insertTask(this.project, this.task, this.parentId)
     } else {
       const patch = this.original ? diffTaskPatch(this.original, this.task) : this.task
@@ -375,25 +380,9 @@ export class TaskModal extends Modal {
     if (this.task.filePath) {
       menu.addItem((item) =>
         item
-          .setTitle('Open as note')
+          .setTitle('Open in new tab')
           .setIcon('file-text')
           .onClick(() => this.closeThen(() => openCaseNote(this.plugin, this.project, this.task)))
-      )
-      // Carries on in the right-hand panel, which autosaves: the edits made
-      // here are saved first, through the same checks as Save.
-      menu.addItem((item) =>
-        item
-          .setTitle('Open in sidebar')
-          .setIcon('panel-right')
-          .onClick(
-            safeAsync(async () => {
-              if (!(await this.readyToPersist(titleError))) return
-              if (this.isDirty()) await this.persistTask()
-              this.cancelled = true
-              this.close()
-              openTaskDetailPanel(this.plugin, this.project, this.task.id)
-            })
-          )
       )
       menu.addSeparator()
     }
@@ -460,6 +449,7 @@ export class TaskModal extends Modal {
     // Snapshot before empty() so a property-change rerender doesn't jump the
     // body or drop a half-typed comment (KanbanView.renderBoard precedent).
     const prevScroll = contentEl.querySelector('.pm-te-body')?.scrollTop ?? 0
+    const descriptionState = this.descEditor?.getState()
     if (this.commentsSection) {
       this.commentDraft = this.commentsSection.getDraft()
       this.commentHadFocus = this.commentsSection.hasFocus()
@@ -496,19 +486,7 @@ export class TaskModal extends Modal {
         }
       }
     )
-    if (this.task.key) {
-      renderKeyChip(crumb, this.task.key, { copy: true })
-    } else {
-      const idEl = crumb.createSpan({ cls: 'pm-te-crumb-id pm-te-copyable', text: this.task.id })
-      setTooltip(idEl, 'Copy task ID')
-      idEl.addEventListener(
-        'click',
-        safeAsync(async () => {
-          await navigator.clipboard.writeText(this.task.id)
-          new Notice('Copied task ID')
-        })
-      )
-    }
+    if (this.task.key) renderKeyChip(crumb, this.task.key, { copy: true })
     // Severity shows on any task type; the SLA chip stays incident-only
     // (slaState also gates on issueType, so this is belt and braces).
     renderSeverityBadge(crumb, sev, 'solid', this.task.severity)
@@ -534,8 +512,9 @@ export class TaskModal extends Modal {
       // The side panel's note button, here too: the case's note in a tab with
       // the panel beside it, edits saved on the way (closeThen).
       if (this.task.filePath) {
-        const noteBtn = new ExtraButtonComponent(header).setIcon('file-text').setTooltip('Open as note')
+        const noteBtn = new ExtraButtonComponent(header).setIcon('file-text').setTooltip('Open in new tab')
         noteBtn.extraSettingsEl.addClass('pm-te-header-btn')
+        noteBtn.extraSettingsEl.setAttribute('aria-label', 'Open in new tab')
         noteBtn.onClick(() => this.closeThen(() => openCaseNote(this.plugin, this.project, this.task)))
       }
       const moreBtn = new ExtraButtonComponent(header).setIcon('more-horizontal').setTooltip('More actions')
@@ -607,14 +586,15 @@ export class TaskModal extends Modal {
       setParentId: (id) => {
         this.parentId = id
       },
+      onStartChange: () => {
+        this.startWasSpecified = true
+      },
       rerender: () => {
         this.syncProgress() // a no-op unless the edit was a status pick
         this.render()
       },
       shownExtras: this.shownExtras
     })
-
-    body.createEl('hr', { cls: 'pm-te-divider' })
 
     // ── Description (preview / edit) ─────────────────────────────────────────
     // A new case has no note, so no folder of its own to hold files yet: it
@@ -629,14 +609,13 @@ export class TaskModal extends Modal {
       project: this.project,
       task: this.task,
       attach,
+      state: descriptionState,
       // The editor waits for this before it opens the link, so a new draft
       // asks first and nothing opens behind the prompt; Keep opens nothing.
       onNavigateAway: () => this.leave()
     })
 
     // ── Subtasks ────────────────────────────────────────────────────────────
-    // Straight under the description: the breakdown of the work reads with
-    // what the work is, not below the evidence and the comment thread.
     renderSubtasksPanel(body, this.task, this.plugin, this.plugin.store.configFor(this.project).statuses, {
       project: this.project,
       onOpen: (sub) => {
@@ -702,9 +681,14 @@ export class TaskModal extends Modal {
       renderActivitySection(body, this.task, this.activityState)
     }
 
-    // ── Linked cases ────────────────────────────────────────────────────────
+    const tools = body.createEl('details', { cls: 'pm-case-tools' })
+    tools.open = this.toolsOpen
+    tools.createEl('summary', { text: 'Links and time tracking' })
+    tools.addEventListener('toggle', () => {
+      if (tools.isConnected) this.toolsOpen = tools.open
+    })
     // onChange is a no-op: link mutations ride the whole-clone save like IOCs.
-    renderLinksPanel(body, {
+    renderLinksPanel(tools, {
       app: this.app,
       plugin: this.plugin,
       project: this.project,
@@ -724,7 +708,7 @@ export class TaskModal extends Modal {
     })
 
     // ── Time tracking ─────────────────────────────────────────────────────────
-    renderTimeTrackingPanel(body, this.task)
+    renderTimeTrackingPanel(tools, this.task)
 
     // ── Footer ──────────────────────────────────────────────────────────────
     const footer = contentEl.createDiv('pm-te-footer')

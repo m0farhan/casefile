@@ -39,20 +39,20 @@ vi.mock('obsidian', async (importOriginal) => {
 const withEl = vi.hoisted(
   () =>
     function (): { el: object } {
-      return { el: {} }
+      return { el: { addClass: () => {} } }
     }
 )
 vi.mock('../../ui/composites/TaskRow', () => ({ TaskRow: vi.fn<() => { el: object }>(withEl) }))
 vi.mock('../../ui/composites/cells/SelectCell', () => ({ SelectCell: vi.fn<() => void>() }))
 vi.mock('../../ui/composites/cells/TitleCell', () => ({ TitleCell: vi.fn<() => { el: object }>(withEl) }))
 vi.mock('../../ui/composites/cells/ExpandCell', () => ({ ExpandCell: vi.fn<() => void>() }))
-vi.mock('../../ui/composites/cells/StatusCell', () => ({ StatusCell: vi.fn<() => void>() }))
+vi.mock('../../ui/composites/cells/StatusCell', () => ({ StatusCell: vi.fn<() => { el: object }>(withEl) }))
 vi.mock('../../ui/composites/cells/SeverityCell', () => ({ SeverityCell: vi.fn<() => { el: object }>(withEl) }))
-vi.mock('../../ui/composites/cells/AssigneesCell', () => ({ AssigneesCell: vi.fn<() => void>() }))
-vi.mock('../../ui/composites/cells/DueDateCell', () => ({ DueDateCell: vi.fn<() => void>() }))
-vi.mock('../../ui/composites/cells/ProgressCell', () => ({ ProgressCell: vi.fn<() => void>() }))
-vi.mock('../../ui/composites/cells/TimeCell', () => ({ TimeCell: vi.fn<() => void>() }))
-vi.mock('../../ui/composites/cells/CustomFieldCell', () => ({ CustomFieldCell: vi.fn<() => void>() }))
+vi.mock('../../ui/composites/cells/AssigneesCell', () => ({ AssigneesCell: vi.fn<() => { el: object }>(withEl) }))
+vi.mock('../../ui/composites/cells/DueDateCell', () => ({ DueDateCell: vi.fn<() => { el: object }>(withEl) }))
+vi.mock('../../ui/composites/cells/ProgressCell', () => ({ ProgressCell: vi.fn<() => { el: object }>(withEl) }))
+vi.mock('../../ui/composites/cells/TimeCell', () => ({ TimeCell: vi.fn<() => { el: object }>(withEl) }))
+vi.mock('../../ui/composites/cells/CustomFieldCell', () => ({ CustomFieldCell: vi.fn<() => { el: object }>(withEl) }))
 vi.mock('../../ui/composites/cells/ActionsCell', () => ({ ActionsCell: vi.fn<() => void>() }))
 vi.mock('../../soc/slaTicker', () => ({ renderSlaChip: vi.fn<() => void>() }))
 vi.mock('../../ui/composites/issueMeta', () => ({

@@ -45,6 +45,25 @@ entries below and was mislabelled "Unreleased" until 2026-09-14).
 - Searching for a task by its id found nothing
 - The import dialog offered the built-in statuses and priorities instead of the configured ones
 
+## [2.47.0] - 2026-12-12
+
+### Added
+
+- Open local .eml files, drop them into the analyser, or load them from the vault. Triage surfaces authentication claims and parser notes and links directly to the body and attachments.
+- Read long message bodies in excerpts, expand the HTML source on demand, and preview supported text attachments above their hashes using their declared character encoding.
+
+### Changed
+
+- Refreshed board navigation, search, filters, and the compact ticket table. Removed Bucket from the workflow and simplified Backlog.
+- Tickets open in a dialog. **Open in new tab** opens the note and its details sidebar. Description appears below the ticket fields.
+- New tickets default Start to the local date they are created. An explicitly chosen Start date is preserved.
+
+### Fixed
+
+- Resizing the table fills newly visible rows. Failed saved-view writes preserve the entered name for retry.
+- Authentication analysis keeps header-like body text out of the results. Failed or empty email imports preserve the previous report.
+- Closing the phishing tab cancels its pending board picker. Clipboard failures identify the action that failed.
+
 ## [2.46.0] - 2026-10-22
 
 ### Added

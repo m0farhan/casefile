@@ -141,6 +141,7 @@ export class TaskDetailView extends ItemView {
   /** What a Done pick's progress fill replaced, until the save goes out (fillProgressOnDone). */
   private filledFrom: number | undefined
   private descEditor: DescriptionEditorHandle | null = null
+  private toolsOpen = false
   private commentsSection: CommentsSectionHandle | null = null
   private saveTimer: number | null = null
   private shownExtras = new Set<string>()
@@ -154,7 +155,9 @@ export class TaskDetailView extends ItemView {
   /** Subtask ids removed in the panel since the last successful save — only these get their files trashed. */
   private removedSubtaskIds: string[] = []
   /** A save is writing; an outside change read now would include it half-done. */
-  private persisting = false
+  private pendingSave: Promise<void> | null = null
+  private stateRevision = 0
+  private statusRevision = 0
   private syncTimer: number | null = null
   /** An outside change arrived while something in the panel had focus: read it once focus leaves. */
   private syncOnBlur = false
@@ -212,7 +215,6 @@ export class TaskDetailView extends ItemView {
     // The panel shows whichever case note is in front: opened, or its tab chosen.
     this.registerEvent(this.app.workspace.on('file-open', (file) => void this.followFile(file)))
     // The panel goes with the case note, not the board: a board in front shuts its sidebar.
-    // Opened from the board (Open in sidebar), that board is already in front, so it stays.
     // A tab closed, or a board loaded into the tab in front, changes no active leaf: the layout.
     const inFront = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit)
     this.front = inFront === this.leaf ? null : this.frontOf(inFront)
@@ -240,10 +242,10 @@ export class TaskDetailView extends ItemView {
    * path, so a copy of a note carrying the same id is not taken for it.
    */
   private async followFile(file: TFile | null): Promise<void> {
+    const seq = ++this.followSeq
     if (!file || file.path === this.task?.filePath) return
     const id = this.caseIdOf(file)
     if (!id) return
-    const seq = ++this.followSeq
     const projects = await this.plugin.store.loadAllProjects(this.plugin.settings.projectsFolder)
     // A later note came to the front while the boards loaded: that one is followed.
     if (seq !== this.followSeq) return
@@ -324,7 +326,7 @@ export class TaskDetailView extends ItemView {
     if (!side || justDocked) return
     const type = leaf.view.getViewType()
     if (type === PM_PROJECT_VIEW_TYPE || type === PM_DASHBOARD_VIEW_TYPE) {
-      if (this.plugin.settings.openTaskIn === 'panel' || side.collapsed || !this.containerEl.isShown()) return
+      if (side.collapsed || !this.containerEl.isShown()) return
       // A note in the board's own tab group is behind it, or stacked under it: not beside it.
       const caseBeside = workspace
         .getLeavesOfType('markdown')
@@ -351,11 +353,12 @@ export class TaskDetailView extends ItemView {
 
   async setState(state: TaskDetailState, result: unknown): Promise<void> {
     if (state.projectPath && state.taskId) {
+      const revision = ++this.stateRevision
       // Switching tasks flushes any pending edit of the previous one first.
       await this.flushPendingSave()
-      this.projectPath = state.projectPath
-      this.taskId = state.taskId
-      await this.loadTask()
+      if (revision !== this.stateRevision) return
+      await this.loadTask(state.projectPath, state.taskId, revision)
+      if (revision !== this.stateRevision) return
       this.render()
     }
     await super.setState(state, result as import('obsidian').ViewStateResult)
@@ -366,6 +369,9 @@ export class TaskDetailView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.stateRevision++
+    this.followSeq++
+    this.statusRevision++
     if (this.syncTimer !== null) window.clearTimeout(this.syncTimer)
     this.syncTimer = null
     await this.flushPendingSave()
@@ -376,27 +382,36 @@ export class TaskDetailView extends ItemView {
     this.contentEl.empty()
   }
 
-  private async loadTask(): Promise<void> {
-    this.project = null
-    this.task = null
-    const file = this.app.vault.getAbstractFileByPath(this.projectPath)
-    if (!(file instanceof TFile)) return
-    const project = await this.plugin.store.loadProject(file)
-    if (!project) return
-    const live = project.taskIndex.get(this.taskId)?.task
-    if (!live) return
-    await this.plugin.store.loadTaskBody(live)
+  private async loadTask(projectPath: string, taskId: string, revision: number): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(projectPath)
+    const project = file instanceof TFile ? await this.plugin.store.loadProject(file) : null
+    const live = project?.taskIndex.get(taskId)?.task
+    if (live) await this.plugin.store.loadTaskBody(live)
+    if (revision !== this.stateRevision) return
+    // The old editor is usable while the new note loads. Save edits that
+    // arrived during that read before replacing the working copy.
+    await this.flushPendingSave()
+    if (revision !== this.stateRevision) return
+    this.projectPath = projectPath
+    this.taskId = taskId
+    this.statusRevision++
     this.project = project
-    this.task = JSON.parse(JSON.stringify(live)) as Task
-    this.snapshot = JSON.parse(JSON.stringify(live)) as Task
+    this.task = live ? structuredClone(live) : null
+    this.snapshot = this.task ? structuredClone(this.task) : null
     this.removedSubtaskIds = []
-    this.persistedTitle = this.task.title
-    this.lastStatus = this.task.status
+    this.persistedTitle = this.task?.title ?? ''
+    this.lastStatus = this.task?.status ?? ''
     this.filledFrom = undefined
-    // Per-task UI state: a draft or expanded timeline for task A must not leak into task B.
+    // Reset editor state when the panel changes case.
+    this.descEditor?.destroy()
+    this.descEditor = null
+    this.commentsSection?.destroy()
+    this.commentsSection = null
     this.commentDraft = ''
     this.commentHadFocus = false
     this.activityState = { collapsed: true }
+    this.toolsOpen = false
+    this.shownExtras.clear()
   }
 
   /**
@@ -406,14 +421,18 @@ export class TaskDetailView extends ItemView {
    * non-guarded case, so all status changes route through here.
    */
   private async onStatusChanged(task: Task): Promise<void> {
-    if (!this.project) return
+    const project = this.project
+    if (!project) return
+    const revision = ++this.statusRevision
     const prev = this.lastStatus
-    const patch = await guardVerdictOnClose(this.plugin, this.project, task, task.status)
+    const requested = task.status
+    const patch = await guardVerdictOnClose(this.plugin, project, task, requested)
+    if (this.task !== task || revision !== this.statusRevision || task.status !== requested) return
     if (patch === null) {
       task.status = prev // user cancelled the close — revert the clone
     } else {
       // Filled only once the pick stands, so a cancelled prompt has nothing to put back.
-      const { statuses } = this.plugin.store.configFor(this.project)
+      const { statuses } = this.plugin.store.configFor(project)
       const savedStatus = this.snapshot?.status ?? prev
       this.filledFrom = fillProgressOnDone(task, savedStatus, statuses, this.filledFrom)
       // The completion date as the store will stamp it (stampCompletion), set
@@ -457,6 +476,19 @@ export class TaskDetailView extends ItemView {
 
   /** Debounce-path save: everything except the in-flight title edit. */
   private async persist(): Promise<void> {
+    // Compute the next patch only once the previous save advances the snapshot.
+    // A user can revert an in-flight edit back to the old value.
+    while (this.pendingSave) await this.pendingSave
+    const writing = this.persistChanges()
+    this.pendingSave = writing
+    try {
+      await writing
+    } finally {
+      this.pendingSave = null
+    }
+  }
+
+  private async persistChanges(): Promise<void> {
     if (!this.project || !this.task || !this.snapshot) return
     // Diff against the pristine snapshot and send only what this panel
     // changed — the whole stale clone as a patch reverted concurrent edits
@@ -481,7 +513,6 @@ export class TaskDetailView extends ItemView {
     const sent = JSON.parse(JSON.stringify(saved())) as Task
     // The fill goes out with this save; reopening from here keeps it, as the store does.
     this.filledFrom = undefined
-    this.persisting = true
     try {
       // The store gets its own copy. Handed the panel's arrays, the live task
       // shared them, and the next edit here changed the live task before the
@@ -499,9 +530,9 @@ export class TaskDetailView extends ItemView {
         const shown = { progress: this.task.progress, completed: this.task.completed }
         for (const t of [this.task, sent]) {
           t.activity = JSON.parse(JSON.stringify(live.activity)) as Task['activity']
-          t.respondedAt = live.respondedAt
-          t.resolvedAt = live.resolvedAt
-          t.completed = live.completed
+          for (const field of ['respondedAt', 'resolvedAt', 'completed'] as const) {
+            if (t === sent || t[field] === sent[field]) t[field] = live[field]
+          }
           // A title save renames the note; the clone and the snapshot follow it.
           t.filePath = live.filePath
           // The store sets 100 on reaching Done. A slider move made here while
@@ -535,8 +566,6 @@ export class TaskDetailView extends ItemView {
     } catch (err) {
       console.error('[PM] Panel autosave failed', err)
       new Notice('Autosave failed. Check console for details.')
-    } finally {
-      this.persisting = false
     }
   }
 
@@ -567,7 +596,7 @@ export class TaskDetailView extends ItemView {
    */
   private async syncExternal(): Promise<void> {
     if (!this.task || !this.snapshot) return
-    if (this.saveTimer !== null || this.persisting) {
+    if (this.saveTimer !== null || this.pendingSave) {
       this.queueSync()
       return
     }
@@ -575,16 +604,23 @@ export class TaskDetailView extends ItemView {
       this.syncOnBlur = true
       return
     }
+    const original = this.task
+    const revision = this.stateRevision
+    const taskId = this.taskId
     const file = this.app.vault.getAbstractFileByPath(this.projectPath)
     if (!(file instanceof TFile)) return
     const project = await this.plugin.store.loadProject(file)
-    const live = project?.taskIndex.get(this.taskId)?.task
+    const live = project?.taskIndex.get(taskId)?.task
     if (!project || !live) return
     await this.plugin.store.loadTaskBody(live)
     // Read again after the awaits: an edit, a save or a click into the panel may have come meanwhile.
     const task = this.task
     const snapshot = this.snapshot
-    if (!task || !snapshot || this.saveTimer !== null || this.persisting) return
+    if (revision !== this.stateRevision || task !== original || !snapshot) return
+    if (this.saveTimer !== null || this.pendingSave) {
+      this.queueSync()
+      return
+    }
     if (this.focusedInside()) {
       this.syncOnBlur = true
       return
@@ -665,6 +701,7 @@ export class TaskDetailView extends ItemView {
     // Snapshot before empty() so a property-change rerender doesn't jump the
     // panel or drop a half-typed comment (KanbanView.renderBoard precedent).
     const scrollTop = contentEl.scrollTop
+    const descriptionState = this.descEditor?.getState()
     if (this.commentsSection) {
       this.commentDraft = this.commentsSection.getDraft()
       this.commentHadFocus = this.commentsSection.hasFocus()
@@ -722,7 +759,7 @@ export class TaskDetailView extends ItemView {
       // A real button, so it takes focus and Enter/Space; clickable-icon keeps it an icon.
       const noteBtn = header.createEl('button', { cls: 'pm-td-note-btn clickable-icon' })
       setIcon(noteBtn, 'file-text')
-      noteBtn.setAttribute('aria-label', 'Open as note')
+      noteBtn.setAttribute('aria-label', 'Open in new tab')
       noteBtn.addEventListener('click', () => {
         void this.app.workspace.openLinkText(filePath, '', true)
       })
@@ -751,13 +788,13 @@ export class TaskDetailView extends ItemView {
       }
     })
     titleInput.addEventListener('blur', () => {
-      void this.persistTitle(titleInput)
+      if (this.task === task) void this.persistTitle(titleInput)
     })
     window.setTimeout(autosizeTitle, 0)
 
     // ── Body: shared form/description/subtask/time panels ───────────────────
     const body = contentEl.createDiv('pm-td-body')
-    renderTaskFormFields(body, {
+    renderTaskFormFields(body.createDiv('pm-td-props'), {
       task,
       project,
       plugin: this.plugin,
@@ -767,6 +804,7 @@ export class TaskDetailView extends ItemView {
       // parentless subtasks — so the merged Type dropdown drops that option.
       setParentId: () => {},
       parentPickerEnabled: false,
+      statusInHeader: true,
       rerender: () => {
         if (task.status !== this.lastStatus) {
           void this.onStatusChanged(task)
@@ -779,8 +817,23 @@ export class TaskDetailView extends ItemView {
       onChange: () => this.scheduleSave(),
       shownExtras: this.shownExtras
     })
-    // Details and indicators come first here, unlike the dialog: the panel is
-    // where they are added while the case is read and worked in the main pane.
+
+    // The panel shows only saved cases, so files always have a folder to go in.
+    const attach = {
+      reserve: (name: string) => this.plugin.store.reserveAttachmentName(name),
+      write: (name: string, data: ArrayBuffer) => this.plugin.store.writeTaskAttachment(project, task, name, data)
+    }
+    this.descEditor = renderDescriptionEditor(body, {
+      app: this.app,
+      plugin: this.plugin,
+      project,
+      task,
+      attach,
+      state: descriptionState,
+      // The CodeMirror editor dispatches transactions instead of firing the
+      // 'input' events the body-level delegation below relies on.
+      onChange: () => this.scheduleSave()
+    })
     const incident = config.boardType !== 'plain' && task.issueType === 'incident'
     if (incident) {
       renderDetailsSection(body, task, { onChange: () => this.scheduleSave() })
@@ -794,23 +847,6 @@ export class TaskDetailView extends ItemView {
         findSightings: () => sightingsIndex(project.tasks, task.id, this.plugin.settings.ownedAssets)
       })
     }
-
-    body.createEl('hr', { cls: 'pm-te-divider' })
-    // The panel shows only saved cases, so files always have a folder to go in.
-    const attach = {
-      reserve: (name: string) => this.plugin.store.reserveAttachmentName(name),
-      write: (name: string, data: ArrayBuffer) => this.plugin.store.writeTaskAttachment(project, task, name, data)
-    }
-    this.descEditor = renderDescriptionEditor(body, {
-      app: this.app,
-      plugin: this.plugin,
-      project,
-      task,
-      attach,
-      // The CodeMirror editor dispatches transactions instead of firing the
-      // 'input' events the body-level delegation below relies on.
-      onChange: () => this.scheduleSave()
-    })
     // Subtasks straight under the description, as in the modal.
     renderSubtasksPanel(body, task, this.plugin, config.statuses, {
       project,
@@ -820,7 +856,6 @@ export class TaskDetailView extends ItemView {
           new Notice('This subtask has not been saved yet — one moment.')
           return
         }
-        // Honors openTaskIn: in panel mode this panel becomes the subtask's page.
         openTaskModal(this.plugin, project, {
           task: live,
           onSave: () => this.plugin.refreshProjectViews()
@@ -863,10 +898,16 @@ export class TaskDetailView extends ItemView {
       initialDraft: this.commentDraft
     })
     renderActivitySection(body, task, this.activityState)
+    const tools = body.createEl('details', { cls: 'pm-case-tools' })
+    tools.open = this.toolsOpen
+    tools.createEl('summary', { text: 'Links and time tracking' })
+    tools.addEventListener('toggle', () => {
+      if (tools.isConnected) this.toolsOpen = tools.open
+    })
     // Linked cases: click-only mutations never fire the body 'input' delegation,
     // so onChange schedules the save explicitly — the panel mutates the clone's
     // links array, and diffTaskPatch picks the changed field up off it.
-    renderLinksPanel(body, {
+    renderLinksPanel(tools, {
       app: this.app,
       plugin: this.plugin,
       project,
@@ -875,14 +916,13 @@ export class TaskDetailView extends ItemView {
       onOpen: (target) => {
         const live = findTaskById(project, target.id)
         if (!live) return
-        // Honors openTaskIn: in panel mode this panel becomes the linked case's page.
         openTaskModal(this.plugin, project, {
           task: live,
           onSave: () => this.plugin.refreshProjectViews()
         })
       }
     })
-    renderTimeTrackingPanel(body, task, { onChange: () => this.scheduleSave() })
+    renderTimeTrackingPanel(tools, task, { onChange: () => this.scheduleSave() })
 
     // Any input inside the body (subtask titles, time logs) marks the clone
     // dirty; the field controls above already do it via rerender(), and the

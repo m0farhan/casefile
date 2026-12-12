@@ -4,7 +4,7 @@ import type { Project, Task, TaskStatus, FilterState, ResolvedProjectConfig } fr
 import { makeTask } from '../types'
 import { flattenTasks, totalLoggedHours } from '../store/TaskTreeOps'
 import { findEpicAncestor, findParentId, findTaskById } from '../store/TaskIndex'
-import { matchesFilter } from '../store/TaskFilter'
+import { createTaskMatcher, matchesFilter } from '../store/TaskFilter'
 import { STATUS_STAMPED_FIELDS, undoOfStatusChange } from '../store/ProjectStore'
 import type { QueryCtx } from '../store/QueryParser'
 import { dueUrgency, getDefaultPriorityId, isTerminalStatus, safeAsync } from '../utils'
@@ -51,8 +51,6 @@ export function laneCreatePatch(groupBy: KanbanLaneGroup, laneKey: string): Part
       return laneKey === '' ? {} : null
     case 'severity':
       return laneKey === '' ? {} : { severity: laneKey }
-    case 'bucket':
-      return { bucket: laneKey as Task['bucket'] }
     case 'assignee':
       // The Unassigned lane names nobody, explicitly: an empty patch would let
       // the current-user default win and file the card in someone's lane.
@@ -357,18 +355,15 @@ export class KanbanView implements SubView {
   private visibleTasks(): Task[] {
     // Archived tasks live in the Archive column only — even with the filter's
     // showArchived on they don't double up in their old status column.
-    return this.candidateTasks().filter(
-      (t) => !t.archived && matchesFilter(t, this.filter, this.config.statuses, this.queryCtx())
-    )
+    const matches = createTaskMatcher(this.filter, this.config.statuses, this.queryCtx())
+    return this.candidateTasks().filter((task) => !task.archived && matches(task))
   }
 
   /** The Archive column's content: same filter with only the archived gate lifted,
    *  so text/status/tag terms still narrow archived cards. */
   private archivedTasks(): Task[] {
-    const filter: FilterState = { ...this.filter, showArchived: true }
-    return this.candidateTasks().filter(
-      (t) => t.archived === true && matchesFilter(t, filter, this.config.statuses, this.queryCtx())
-    )
+    const matches = createTaskMatcher({ ...this.filter, showArchived: true }, this.config.statuses, this.queryCtx())
+    return this.candidateTasks().filter((task) => task.archived === true && matches(task))
   }
 
   private renderArchiveColumn(board: HTMLElement): void {
@@ -474,7 +469,7 @@ export class KanbanView implements SubView {
 
   /**
    * `laneKey` is the swimlane the drop landed in (absent for the Archive
-   * column). Lanes follow a field (severity, assignee, bucket, epic) and a
+   * column). Lanes follow a field (severity, assignee, epic) and a
    * drop never writes it: severity drives SLA clocks, and a stray drag must
    * not re-rate, reassign or reparent a case.
    */

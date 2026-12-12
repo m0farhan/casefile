@@ -38,54 +38,63 @@ export function matchesFilter(
   statuses: StatusConfig[] = [],
   queryCtx?: Partial<QueryCtx>
 ): boolean {
-  // Note: this gate runs before any query term, so `archived:true` in the query
-  // bar only has effect once showArchived is also on — by design.
-  if (task.archived && !filter.showArchived) return false
+  return createTaskMatcher(filter, statuses, queryCtx)(task)
+}
+
+/** Reuse the parsed query, normalized search words, and clock for one result set. */
+export function createTaskMatcher(
+  filter: FilterState,
+  statuses: StatusConfig[] = [],
+  queryCtx?: Partial<QueryCtx>
+): (task: Task) => boolean {
   const compiled = parseQuery(filter.text)
-  if (compiled.terms.length) {
-    const ctx: QueryCtx = {
-      statuses,
-      priorities: [],
-      severities: [],
-      currentUser: '',
-      today: today(),
-      ...queryCtx
-    }
-    if (!evaluateQuery(compiled, task, ctx)) return false
-  }
-  // Free-text words (non-field terms) are AND-ed like the terms: every word
-  // must hit some field on its own, so 'triage beacon' finds a case titled
-  // "Beacon triage". A quoted phrase arrives as one word and matches as one.
-  for (const word of compiled.freeWords) {
+  const words = compiled.freeWords.map((word) => {
     const q = word.toLowerCase()
-    // Refanged on both sides so a pasted defanged indicator still hits the stored value.
-    const iocQ = refangIoc(q)
-    if (
-      !(
-        task.id.toLowerCase() === q ||
-        (task.key !== '' && task.key.toLowerCase().includes(q)) ||
-        task.title.toLowerCase().includes(q) ||
-        // priority is deliberately NOT free-text-matched: the field is invisible since the
-        // severity takeover, and 'medium' (the schema default) would match every task.
-        task.status.includes(q) ||
-        task.assignees.some((a) => a.toLowerCase().includes(q)) ||
-        task.tags.some((t) => t.toLowerCase().includes(q)) ||
-        task.iocs.some((i) => refangIoc(i.value).toLowerCase().includes(iocQ)) ||
-        // 'anita.garcia' or 'corp-wks-102' finds every case that names them.
-        (task.details ?? []).some((d) => d.value.toLowerCase().includes(q))
-      )
-    ) {
+    return { q, iocQ: refangIoc(q) }
+  })
+  const now = compiled.terms.length || filter.dueDateFilter !== 'any' ? today() : undefined
+  const ctx: QueryCtx | null =
+    compiled.terms.length && now
+      ? { statuses, priorities: [], severities: [], currentUser: '', today: now, now: Date.now(), ...queryCtx }
+      : null
+
+  return (task) => {
+    // Archived cases are outside this result set until the archive filter is enabled.
+    if (task.archived && !filter.showArchived) return false
+    if (ctx && !evaluateQuery(compiled, task, ctx)) return false
+    // Free-text words (non-field terms) are AND-ed like the terms: every word
+    // must hit some field on its own, so 'triage beacon' finds a case titled
+    // "Beacon triage". A quoted phrase arrives as one word and matches as one.
+    for (const { q, iocQ } of words) {
+      if (
+        !(
+          task.id.toLowerCase() === q ||
+          (task.key !== '' && task.key.toLowerCase().includes(q)) ||
+          task.title.toLowerCase().includes(q) ||
+          // priority is deliberately NOT free-text-matched: the field is invisible since the
+          // severity takeover, and 'medium' (the schema default) would match every task.
+          task.status.includes(q) ||
+          task.assignees.some((a) => a.toLowerCase().includes(q)) ||
+          task.tags.some((t) => t.toLowerCase().includes(q)) ||
+          task.iocs.some((i) => refangIoc(i.value).toLowerCase().includes(iocQ)) ||
+          // 'anita.garcia' or 'corp-wks-102' finds every case that names them.
+          (task.details ?? []).some((d) => d.value.toLowerCase().includes(q))
+        )
+      ) {
+        return false
+      }
+    }
+    if (filter.statuses.length && !filter.statuses.includes(task.status)) return false
+    if (filter.priorities.length && !filter.priorities.includes(task.priority)) return false
+    if (filter.severities.length && !filter.severities.includes(task.severity)) return false
+    if (filter.verdicts.length && !filter.verdicts.includes(task.verdict)) return false
+    if (filter.assignees.length && !task.assignees.some((a) => filter.assignees.includes(a))) return false
+    if (filter.tags.length && !task.tags.some((t) => filter.tags.includes(t))) return false
+    if (filter.dueDateFilter !== 'any' && now && !matchDueDateFilter(task, filter.dueDateFilter, statuses, now)) {
       return false
     }
+    return true
   }
-  if (filter.statuses.length && !filter.statuses.includes(task.status)) return false
-  if (filter.priorities.length && !filter.priorities.includes(task.priority)) return false
-  if (filter.severities.length && !filter.severities.includes(task.severity)) return false
-  if (filter.verdicts.length && !filter.verdicts.includes(task.verdict)) return false
-  if (filter.assignees.length && !task.assignees.some((a) => filter.assignees.includes(a))) return false
-  if (filter.tags.length && !task.tags.some((t) => filter.tags.includes(t))) return false
-  if (filter.dueDateFilter !== 'any' && !matchDueDateFilter(task, filter.dueDateFilter, statuses)) return false
-  return true
 }
 
 export function applyTaskFilter(
@@ -94,9 +103,10 @@ export function applyTaskFilter(
   statuses: StatusConfig[] = [],
   queryCtx?: Partial<QueryCtx>
 ): Task[] {
-  return tasks
-    .filter((t) => matchesFilter(t, filter, statuses, queryCtx))
-    .map((t) => (t.subtasks.length ? { ...t, subtasks: applyTaskFilter(t.subtasks, filter, statuses, queryCtx) } : t))
+  const matches = createTaskMatcher(filter, statuses, queryCtx)
+  const walk = (list: Task[]): Task[] =>
+    list.filter(matches).map((task) => (task.subtasks.length ? { ...task, subtasks: walk(task.subtasks) } : task))
+  return walk(tasks)
 }
 
 /**
@@ -110,16 +120,17 @@ export function applyTaskFilterPromote(
   statuses: StatusConfig[] = [],
   queryCtx?: Partial<QueryCtx>
 ): Task[] {
-  const result: Task[] = []
-  for (const t of tasks) {
-    const filteredSubs = t.subtasks.length ? applyTaskFilterPromote(t.subtasks, filter, statuses, queryCtx) : []
-    if (matchesFilter(t, filter, statuses, queryCtx)) {
-      result.push({ ...t, subtasks: filteredSubs })
-    } else {
-      result.push(...filteredSubs)
+  const matches = createTaskMatcher(filter, statuses, queryCtx)
+  const walk = (list: Task[]): Task[] => {
+    const result: Task[] = []
+    for (const task of list) {
+      const subtasks = task.subtasks.length ? walk(task.subtasks) : []
+      if (matches(task)) result.push({ ...task, subtasks })
+      else result.push(...subtasks)
     }
+    return result
   }
-  return result
+  return walk(tasks)
 }
 
 export function applyTaskFilterFlat(
@@ -128,14 +139,19 @@ export function applyTaskFilterFlat(
   statuses: StatusConfig[] = [],
   queryCtx?: Partial<QueryCtx>
 ): FlatTask[] {
-  return flat.filter(({ task }) => matchesFilter(task, filter, statuses, queryCtx))
+  const matches = createTaskMatcher(filter, statuses, queryCtx)
+  return flat.filter(({ task }) => matches(task))
 }
 
-function matchDueDateFilter(task: Task, filter: DueDateFilter, statuses: StatusConfig[]): boolean {
+function matchDueDateFilter(
+  task: Task,
+  filter: DueDateFilter,
+  statuses: StatusConfig[],
+  now: Temporal.PlainDate
+): boolean {
   if (filter === 'no-date') return !task.due
   const due = parsePlainDate(task.due)
   if (!due) return false
-  const now = today()
 
   switch (filter) {
     case 'overdue':

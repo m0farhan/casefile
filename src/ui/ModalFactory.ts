@@ -239,41 +239,6 @@ export interface OpenTaskModalOpts {
 }
 
 /**
- * Reveal (or create) the right-leaf task detail panel for an existing task.
- * `focus: false` shows it beside the leaf that has the focus (a note just
- * opened) and gives the focus back to that leaf, so typing goes on there.
- */
-export function openTaskDetailPanel(
-  plugin: PMPlugin,
-  project: Project,
-  taskId: string,
-  opts: { focus?: boolean } = {}
-): void {
-  const focus = opts.focus ?? true
-  void (async () => {
-    const { workspace } = plugin.app
-    // The panel already open shows the next case, rather than each case adding a sidebar tab.
-    const leaf = workspace.getLeavesOfType(CASEFILE_TASK_DETAIL_VIEW_TYPE)[0] ?? workspace.getRightLeaf(false)
-    if (!leaf) return
-    const keep = focus ? null : workspace.getMostRecentLeaf()
-    await leaf.setViewState({
-      type: CASEFILE_TASK_DETAIL_VIEW_TYPE,
-      active: focus,
-      state: { projectPath: project.filePath, taskId }
-    })
-    // On a phone the sidebar is a drawer over the note: the panel shows the
-    // case for when it is opened, but is not pulled over the note now.
-    if (!focus && Platform.isPhone) return
-    // A panel dragged into the note's own tab group is left behind it:
-    // revealing it there would put it in front of the note, and setActiveLeaf
-    // on the leaf that is already active would not switch the tab back.
-    if (keep && keep !== leaf && keep.parent === leaf.parent) return
-    await workspace.revealLeaf(leaf)
-    if (keep && keep !== leaf) workspace.setActiveLeaf(keep, { focus: true })
-  })()
-}
-
-/**
  * The case's note in a new tab, with the side panel brought up beside it
  * showing the case: the note to write in, the case's fields next to it. The
  * note keeps the focus.
@@ -282,8 +247,20 @@ export function openCaseNote(plugin: PMPlugin, project: Project, task: Task): vo
   const filePath = task.filePath
   if (!filePath) return
   void (async () => {
-    await plugin.app.workspace.openLinkText(filePath, '', true)
-    openTaskDetailPanel(plugin, project, task.id, { focus: false })
+    const { workspace } = plugin.app
+    await workspace.openLinkText(filePath, '', true)
+    const note = workspace.getMostRecentLeaf()
+    const sidebar = workspace.getLeavesOfType(CASEFILE_TASK_DETAIL_VIEW_TYPE)[0] ?? workspace.getRightLeaf(false)
+    if (!sidebar) return
+    await sidebar.setViewState({
+      type: CASEFILE_TASK_DETAIL_VIEW_TYPE,
+      active: false,
+      state: { projectPath: project.filePath, taskId: task.id }
+    })
+    // On a phone the sidebar is a drawer over the note.
+    if (Platform.isPhone || (note && note !== sidebar && note.parent === sidebar.parent)) return
+    await workspace.revealLeaf(sidebar)
+    if (note && note !== sidebar) workspace.setActiveLeaf(note, { focus: true })
   })()
 }
 
@@ -300,16 +277,6 @@ function recordRecentCase(plugin: PMPlugin, project: Project, task: Task): void 
 
 export function openTaskModal(plugin: PMPlugin, project: Project, opts: OpenTaskModalOpts): void {
   if (opts.task) recordRecentCase(plugin, project, opts.task)
-  // Every view routes task-opening through this factory, so the modal-vs-panel
-  // setting lives here. New-task creation always uses the modal — a panel for a
-  // not-yet-persisted task has no autosave target.
-  // The board leaves the side panel alone: a case clicked there opens in the
-  // dialog unless the setting says otherwise. The panel comes up with Open as
-  // note (openCaseNote) and follows the case note in front.
-  if (opts.task && plugin.settings.openTaskIn === 'panel') {
-    openTaskDetailPanel(plugin, project, opts.task.id)
-    return
-  }
   const open = (): void => {
     new TaskModal(
       plugin.app,
@@ -428,7 +395,7 @@ class CasePickerModal extends SuggestModal<CaseEntry> {
   }
 
   onChooseSuggestion(entry: CaseEntry): void {
-    // Honors the openTaskIn setting; TaskModal persists edits via store.updateTask.
+    // TaskModal persists edits through the store.
     openTaskModal(this.plugin, entry.project, {
       task: entry.task,
       onSave: () => {

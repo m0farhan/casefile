@@ -4,7 +4,6 @@ import { type Obj, buildPdf, objStm, onePage } from '../../test/pdf'
 import { analysePhishing, formatPhishReport, linksSection } from '../soc/phish'
 import { PhishAnalysisView } from './PhishAnalysisView'
 import { openProjectPicker, openTaskModal } from '../ui/ModalFactory'
-import { TITLE_REFUSAL } from '../modals/TaskModal'
 
 // -- Minimal fake DOM -------------------------------------------------------
 // The suite runs in plain node (no jsdom in this repo), so this models only
@@ -24,6 +23,7 @@ class FakeEl {
   textContent = ''
   value = ''
   disabled = false
+  files: File[] = []
 
   constructor(public tagName: string) {}
 
@@ -191,14 +191,15 @@ const vault = {
 }
 
 async function openView(
-  phishBrands: string[] = []
+  phishBrands: string[] = [],
+  loadAllProjects: () => Promise<unknown[]> = async () => [{ id: 'board' }]
 ): Promise<{ view: PhishAnalysisView; root: FakeEl; titleEl: FakeEl }> {
   const leaf = { app: { vault }, updateHeader: (): void => {} }
   const plugin = {
     refreshProjectViews,
     settings: { ownedAssets: [], phishBrands, projectsFolder: 'Boards' },
     store: {
-      loadAllProjects: async (): Promise<unknown[]> => [{ id: 'board' }],
+      loadAllProjects,
       configFor: () => ({ statuses: [], priorities: [] }),
       insertTask
     }
@@ -270,15 +271,59 @@ afterEach(() => vi.clearAllMocks())
 
 // -- Tests ---------------------------------------------------------------------
 
+describe('PhishAnalysisView: triage', () => {
+  it('surfaces the authentication claim and its asserting server, and jumps to link evidence', async () => {
+    const { view, root } = await openView()
+    view.analyse(
+      mail(
+        'Mailbox review',
+        'Review https://example.test/notice',
+        'Authentication-Results: mx.corp.test; dmarc=fail header.from=example.test\n'
+      ),
+      'example.eml'
+    )
+    await showing(view, 'Mailbox review')
+    expect(button(root, 'Triage').getAttribute('aria-pressed')).toBe('true')
+    const panel = root.querySelector('.pm-headers-panel')
+    expect(panel?.texts()).toEqual(expect.arrayContaining(['Authentication claims', 'DMARC', 'fail', 'mx.corp.test']))
+    panel
+      ?.all()
+      .find((element) => element.classes.has('pm-phish-triage-link') && element.texts().includes('Links'))
+      ?.fire('click')
+    expect(button(root, 'Links').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('ignores a local file read that completes after the analyst supplies a new message', async () => {
+    const { view, root } = await openView()
+    let finish: (text: string) => void = () => {}
+    const local = new File(['old'], 'old.eml', { type: 'message/rfc822' })
+    vi.spyOn(local, 'text').mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const picker = root.all().find((element) => element.getAttribute('type') === 'file')
+    if (!picker) throw new Error('Missing local file input')
+    picker.files = [local]
+    picker.fire('change')
+    expect(root.querySelector('.pm-phish-read-status')?.textContent).toBe('Reading email…')
+
+    view.analyse(mail('New message', 'https://new.test/notice'), 'new.eml')
+    await showing(view, 'New message')
+    finish(mail('Old message', 'https://old.test/notice'))
+    await Promise.resolve()
+    expect(root.querySelector('.pm-phish-loaded')?.textContent).toContain('new.eml')
+    expect(report(view)?.headers.identities[0]?.value).toBe('New message')
+  })
+})
+
 describe('PhishAnalysisView: a loaded message is analysed whole and kept out of the paste box', () => {
   it('leaves the box empty, names the source, and analyses the full text', async () => {
     const { view, root } = await openView()
     const text = mail('Loaded one', `Visit https://evil.test/a now.\n${'x'.repeat(50_000)}`)
     view.analyse(text, 'big.eml (51,000 bytes)')
     expect(input(root).value).toBe('')
-    expect(root.querySelector('.pm-phish-loaded')?.textContent).toBe(
-      'Loaded big.eml (51,000 bytes). Analysed in full; not shown here.'
-    )
+    expect(root.querySelector('.pm-phish-loaded')?.textContent).toBe('Loaded big.eml (51,000 bytes).')
     await showing(view, 'Loaded one')
     expect((view as unknown as { raw: string }).raw).toBe(text)
     expect(report(view)?.text).toBe((await analysePhishing(text, [], [])).text)
@@ -308,20 +353,22 @@ describe('PhishAnalysisView: a loaded message is analysed whole and kept out of 
 })
 
 describe('PhishAnalysisView: the old report cannot be acted on once the message changes', () => {
-  it('disables Copy and Create case from the first keystroke, through the debounce', async () => {
+  it('disables Copy and Draft case from the first keystroke, through the debounce', async () => {
     const { view, root } = await openView()
     view.analyse(mail('First', 'https://one.test/x'), 'a.eml (1 bytes)')
     await showing(view, 'First')
-    expect(button(root, 'Create case').disabled).toBe(false)
+    expect(button(root, 'Draft case').disabled).toBe(false)
     const box = input(root)
     box.value = mail('Second', 'https://two.test/y')
     box.fire('input')
     // Nothing has run yet: the debounce is still pending.
     expect(timer.pending).not.toBeNull()
-    for (const name of ['Copy report', 'Copy indicators', 'Create case']) expect(button(root, name).disabled).toBe(true)
+    expect(root.querySelector('.pm-headers-out')?.classes.has('pm-hidden')).toBe(true)
+    for (const name of ['Copy report', 'Copy indicators', 'Draft case']) expect(button(root, name).disabled).toBe(true)
     timer.pending?.()
     await showing(view, 'Second')
-    expect(button(root, 'Create case').disabled).toBe(false)
+    expect(button(root, 'Draft case').disabled).toBe(false)
+    expect(root.querySelector('.pm-headers-out')?.classes.has('pm-hidden')).toBe(false)
   })
 
   it('disables them while a loaded message is analysed', async () => {
@@ -331,85 +378,136 @@ describe('PhishAnalysisView: the old report cannot be acted on once the message 
     view.analyse(mail('Second', 'https://two.test/y'), 'b.eml (1 bytes)')
     // Synchronously after the call: the analysis has not landed.
     expect(report(view)?.headers.identities.find((i) => i.label === 'Subject')?.value).toBe('First')
-    for (const name of ['Copy report', 'Copy indicators', 'Create case']) expect(button(root, name).disabled).toBe(true)
+    for (const name of ['Copy report', 'Copy indicators', 'Draft case']) expect(button(root, name).disabled).toBe(true)
     await showing(view, 'Second')
   })
 
-  it('a case is made from one message even when the next lands while the board picker is open', async () => {
+  it('does not open a picker if the analyser closes while boards are loading', async () => {
+    let resolveBoards!: (boards: unknown[]) => void
+    const boards = new Promise<unknown[]>((resolve) => {
+      resolveBoards = resolve
+    })
+    const loadAllProjects = vi.fn<() => Promise<unknown[]>>(() => boards)
+    const { view, root } = await openView([], loadAllProjects)
+    view.analyse(mail('Invoice AAA', 'Body'), 'a.eml')
+    await showing(view, 'Invoice AAA')
+    button(root, 'Draft case').fire('click')
+    expect(loadAllProjects).toHaveBeenCalledOnce()
+
+    await view.onClose()
+    resolveBoards([{ id: 'board' }])
+    await boards
+    expect(openProjectPicker).not.toHaveBeenCalled()
+  })
+
+  it('does not open a draft from a picker that outlives the analyser', async () => {
+    const { view, root } = await openView()
+    view.analyse(mail('Invoice AAA', 'Body'), 'a.eml')
+    await showing(view, 'Invoice AAA')
+    button(root, 'Draft case').fire('click')
+    await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
+
+    await view.onClose()
+    vi.mocked(openProjectPicker).mock.calls[0][2]({ id: 'board' } as never)
+    expect(openTaskModal).not.toHaveBeenCalled()
+  })
+
+  it('the draft uses the message from when the board picker opened', async () => {
     const { view, root } = await openView()
     view.analyse(mail('Invoice AAA', 'Pay at https://alpha-evil.test/a'), 'a.eml (1 bytes)')
     await showing(view, 'Invoice AAA')
-    button(root, 'Create case').fire('click')
+    button(root, 'Draft case').fire('click')
     await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
     const pick = vi.mocked(openProjectPicker).mock.calls[0][2]
 
     view.analyse(mail('Payroll BBB', 'Pay at https://bravo-evil.test/b'), 'b.eml (1 bytes)')
     await showing(view, 'Payroll BBB')
     pick({ id: 'board' } as never)
-    await vi.waitFor(() => expect(insertTask).toHaveBeenCalledTimes(1))
-    const task = insertTask.mock.calls[0][1]
-    expect(task.title).toBe('Invoice AAA')
-    expect(task.description).toContain('Invoice AAA')
-    expect(task.description).not.toContain('BBB')
-    expect(task.iocs.map((i) => i.value).join(' ')).not.toContain('bravo')
+    await vi.waitFor(() => expect(openTaskModal).toHaveBeenCalledTimes(1))
+    const task = vi.mocked(openTaskModal).mock.calls[0][2].defaults
+    expect(task?.title).toBe('Invoice AAA')
+    expect(task?.description).toContain('Invoice AAA')
+    expect(task?.description).not.toContain('BBB')
+    expect(task?.iocs?.map((i) => i.value).join(' ')).not.toContain('bravo')
   })
 
-  it('a Reset while the picker is open still files the message the case was asked for, and throws nothing', async () => {
+  it('resetting while the picker is open does not change the draft source', async () => {
     const { view, root } = await openView()
     view.analyse(mail('Invoice AAA', 'Pay at https://alpha-evil.test/a'), 'a.eml (1 bytes)')
     await showing(view, 'Invoice AAA')
-    button(root, 'Create case').fire('click')
+    button(root, 'Draft case').fire('click')
     await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
     const pick = vi.mocked(openProjectPicker).mock.calls[0][2]
     button(root, 'Reset').fire('click')
     await vi.waitFor(() => expect(report(view)).toBeNull())
     pick({ id: 'board' } as never)
-    await vi.waitFor(() => expect(insertTask).toHaveBeenCalledTimes(1))
-    expect(insertTask.mock.calls[0][1].title).toBe('Invoice AAA')
+    await vi.waitFor(() => expect(openTaskModal).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(openTaskModal).mock.calls[0][2].defaults?.title).toBe('Invoice AAA')
   })
 })
 
 describe('PhishAnalysisView: a created case shows on the open board', () => {
-  it('redraws the boards once the case is filed, and again when its dialog saves', async () => {
+  it('opens an unsaved draft and redraws the board only after saving', async () => {
     const { view, root } = await openView()
     view.analyse(mail('Invoice AAA', 'Pay at https://alpha-evil.test/a'), 'a.eml (1 bytes)')
     await showing(view, 'Invoice AAA')
-    button(root, 'Create case').fire('click')
+    button(root, 'Draft case').fire('click')
     await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
     vi.mocked(openProjectPicker).mock.calls[0][2]({ id: 'board' } as never)
     await vi.waitFor(() => expect(openTaskModal).toHaveBeenCalled())
-    expect(refreshProjectViews).toHaveBeenCalledTimes(1)
+    expect(insertTask).not.toHaveBeenCalled()
+    expect(refreshProjectViews).not.toHaveBeenCalled()
     void vi.mocked(openTaskModal).mock.calls[0][2].onSave({} as never)
-    expect(refreshProjectViews).toHaveBeenCalledTimes(2)
+    expect(refreshProjectViews).toHaveBeenCalledOnce()
   })
 })
 
 describe('PhishAnalysisView: a refusal after the picker says why', () => {
-  it('a subject no file name can keep gets the store’s reason, not silence', async () => {
-    const { view, root } = await openView()
-    view.analyse(mail('...', 'Pay at https://alpha-evil.test/a'), 'a.eml (1 bytes)')
-    await showing(view, '...')
-    insertTask.mockRejectedValue(new Error(`${TITLE_REFUSAL} at least one character that can go in a file name.`))
-    button(root, 'Create case').fire('click')
-    await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
-    vi.mocked(openProjectPicker).mock.calls[0][2]({ id: 'board' } as never)
-    await vi.waitFor(() =>
-      expect(h.notices).toEqual([
-        'Case not created. A case title needs at least one character that can go in a file name.'
-      ])
-    )
-  })
-
   it('a .eml that cannot be read once picked says something went wrong', async () => {
-    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     vault.files = [{ name: 'a.eml', path: 'a.eml', extension: 'eml', parent: { path: '/' }, stat: { size: 1 } }]
     vault.cachedRead.mockRejectedValue(new Error('gone'))
     const { root } = await openView()
     button(root, 'Load .eml').fire('click')
     await vi.waitFor(() => expect(h.pickers).toHaveLength(1))
     ;(h.pickers[0] as { onChooseSuggestion(f: unknown): void }).onChooseSuggestion(vault.files[0])
-    await vi.waitFor(() => expect(h.notices).toEqual(['Something went wrong. Check the console for details.']))
-    quiet.mockRestore()
+    await vi.waitFor(() =>
+      expect(root.querySelector('.pm-phish-read-status')?.textContent).toBe('Could not read this email file.')
+    )
+  })
+
+  it.each(['', ' \r\n\t'])('keeps the previous report when the replacement file is blank (%j)', async (text) => {
+    const { view, root } = await openView()
+    view.analyse(mail('Good source', 'https://example.test/notice'), 'good.eml')
+    await showing(view, 'Good source')
+    vault.files = [{ name: 'blank.eml', path: 'blank.eml', extension: 'eml', stat: { size: text.length } }]
+    vault.cachedRead.mockResolvedValue(text)
+    button(root, 'Load .eml').fire('click')
+    await vi.waitFor(() => expect(h.pickers).toHaveLength(1))
+    ;(h.pickers[0] as { onChooseSuggestion(f: unknown): void }).onChooseSuggestion(vault.files[0])
+    await vi.waitFor(() =>
+      expect(root.querySelector('.pm-phish-read-status')?.textContent).toBe('This email file is empty.')
+    )
+    expect(root.querySelector('.pm-phish-loaded')?.textContent).toBe('Loaded good.eml.')
+    expect(root.querySelector('.pm-headers-out')?.classes.has('pm-hidden')).toBe(false)
+    expect(button(root, 'Draft case').disabled).toBe(false)
+  })
+
+  it('restores the previous analysis and its actions after a replacement file fails to read', async () => {
+    const { view, root } = await openView()
+    view.analyse(mail('Good source', 'https://example.test/notice'), 'good.eml')
+    await showing(view, 'Good source')
+    vault.files = [{ name: 'gone.eml', path: 'gone.eml', extension: 'eml', stat: { size: 2 } }]
+    vault.cachedRead.mockRejectedValue(new Error('gone'))
+    button(root, 'Load .eml').fire('click')
+    await vi.waitFor(() => expect(h.pickers).toHaveLength(1))
+    ;(h.pickers[0] as { onChooseSuggestion(f: unknown): void }).onChooseSuggestion(vault.files[0])
+    await vi.waitFor(() =>
+      expect(root.querySelector('.pm-phish-read-status')?.textContent).toBe('Could not read this email file.')
+    )
+    expect(root.querySelector('.pm-headers-out')?.classes.has('pm-hidden')).toBe(false)
+    expect(button(root, 'Copy report').disabled).toBe(false)
+    expect(button(root, 'Draft case').disabled).toBe(false)
+    expect(root.querySelector('.pm-headers-panel')?.texts()).toContain('Good source')
   })
 })
 
@@ -441,6 +539,7 @@ Content-Transfer-Encoding: base64
     const { view, root } = await openView()
     view.analyse(RLO_MAIL, 'rlo.eml (1 bytes)')
     await showing(view, '‮Hello')
+    button(root, 'Message').fire('click')
     const drawn = (root.querySelector('.pm-headers-panel') as FakeEl).texts()
     expect(drawn.filter((t) => CF.test(t))).toEqual([])
     expect(drawn.some((t) => t.includes('<U+202E>moc.lapyap'))).toBe(true)
@@ -486,22 +585,22 @@ Content-Transfer-Encoding: base64
     const subject = `${'a'.repeat(119)}\u{1F3A3} tail`
     view.analyse(mail(subject, 'Pay at https://alpha-evil.test/a'), 'a.eml (1 bytes)')
     await showing(view, subject)
-    button(root, 'Create case').fire('click')
+    button(root, 'Draft case').fire('click')
     await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
     vi.mocked(openProjectPicker).mock.calls[0][2]({ id: 'board' } as never)
-    await vi.waitFor(() => expect(insertTask).toHaveBeenCalled())
-    expect(insertTask.mock.calls[0][1].title).toBe('a'.repeat(119))
+    await vi.waitFor(() => expect(openTaskModal).toHaveBeenCalled())
+    expect(vi.mocked(openTaskModal).mock.calls[0][2].defaults?.title).toBe('a'.repeat(119))
   })
 
   it('a case titled from the subject carries it escaped', async () => {
     const { view, root } = await openView()
     view.analyse(RLO_MAIL, 'rlo.eml (1 bytes)')
     await showing(view, '‮Hello')
-    button(root, 'Create case').fire('click')
+    button(root, 'Draft case').fire('click')
     await vi.waitFor(() => expect(openProjectPicker).toHaveBeenCalled())
     vi.mocked(openProjectPicker).mock.calls[0][2]({ id: 'board' } as never)
-    await vi.waitFor(() => expect(insertTask).toHaveBeenCalled())
-    expect(insertTask.mock.calls[0][1].title).toBe('<U+202E>Hello')
+    await vi.waitFor(() => expect(openTaskModal).toHaveBeenCalled())
+    expect(vi.mocked(openTaskModal).mock.calls[0][2].defaults?.title).toBe('<U+202E>Hello')
   })
 })
 
@@ -548,6 +647,7 @@ body
 `
     view.analyse(text, 's.eml (1 bytes)')
     await showing(view, 'Skew')
+    button(root, 'Message').fire('click')
     const warn = root.querySelector('.pm-headers-result.pm-headers-warn') as FakeEl
     expect(warn.textContent).toBe('2026-09-21T09:10:00.000Z')
     expect(root.querySelector('.pm-hop-delay')?.textContent).toBe(
@@ -773,6 +873,60 @@ ${btoa('MZ payload')}
     )
     expect(outer.texts()).toContain('hashes computed here')
     expect(outer.texts().some((t) => t.includes('from the bytes in the file'))).toBe(false)
+  })
+})
+
+describe('PhishAnalysisView: reading message and attachment evidence', () => {
+  it('opens the body from Triage and shows HTML source only on disclosure', async () => {
+    const { view, root } = await openView()
+    const html = '<p>Review <a href="https://example.test/notice">the notice</a>.</p>'
+    view.analyse(`From: sender@example.test\nSubject: HTML only\nContent-Type: text/html\n\n${html}`, 'html.eml')
+    await showing(view, 'HTML only')
+    button(root, 'Read message body').fire('click')
+    expect(headings(root)).not.toContain('Plain text')
+    expect(drawn(root).join(' ')).toContain('the notice')
+    expect(drawn(root)).not.toContain(html)
+    root.querySelector('.pm-phish-source')?.fire('toggle')
+    expect(drawn(root)).toContain(html)
+    expect(root.all().some((el) => el.tagName === 'a')).toBe(false)
+  })
+
+  it('pages a long body without splitting a surrogate pair', async () => {
+    const { view, root } = await openView()
+    view.analyse(mail('Long body', `${'a'.repeat(3999)}🙂Ending`), 'long.eml')
+    await showing(view, 'Long body')
+    button(root, 'Body').fire('click')
+    const pre = root.querySelector('.pm-phish-body-text')
+    expect(pre?.textContent).toBe('a'.repeat(3999))
+    expect(button(root, 'Previous excerpt').disabled).toBe(true)
+    button(root, 'Next excerpt').fire('click')
+    expect(pre?.textContent).toBe('🙂Ending\n')
+    expect(button(root, 'Next excerpt').disabled).toBe(true)
+    button(root, 'Previous excerpt').fire('click')
+    expect(pre?.textContent).toBe('a'.repeat(3999))
+  })
+
+  it('shows a transfer-decoded text attachment in its declared charset before the hashes', async () => {
+    const { view, root } = await openView()
+    const source = [
+      'From: sender@example.test',
+      'Subject: Attachment',
+      'Content-Type: multipart/mixed; boundary="demo"',
+      '',
+      '--demo',
+      'Content-Type: text/plain; charset=windows-1252',
+      'Content-Disposition: attachment; filename="review.txt"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      btoa('Caf\xe9 review notes'),
+      '--demo--'
+    ].join('\n')
+    view.analyse(source, 'attachment.eml')
+    await showing(view, 'Attachment')
+    button(root, 'Attachments').fire('click')
+    const lines = root.querySelector('.pm-att-card')?.texts() ?? []
+    expect(lines).toContain('Café review notes')
+    expect(lines.indexOf('Café review notes')).toBeLessThan(lines.indexOf('SHA-256'))
   })
 })
 
@@ -1120,6 +1274,25 @@ describe('PhishAnalysisView: what the PDF object read found', () => {
 })
 
 describe('PhishAnalysisView: Copy indicators', () => {
+  it.each([
+    ['Copy report', 'the report'],
+    ['Copy indicators', 'the indicators']
+  ])('explains a clipboard failure from %s', async (action, label) => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockRejectedValue(new Error('clipboard denied'))
+    const clipboard = vi.spyOn(globalThis, 'navigator', 'get').mockReturnValue({ clipboard: { writeText } } as never)
+    try {
+      const { view, root } = await openView()
+      view.analyse(mail('Example', 'https://example.test/notice'), 'a.eml')
+      await showing(view, 'Example')
+      button(root, action).fire('click')
+      await vi.waitFor(() =>
+        expect(h.notices).toEqual([`Could not copy ${label}. Check clipboard access and try again.`])
+      )
+    } finally {
+      clipboard.mockRestore()
+    }
+  })
+
   it('copies the rows as the tab draws them, with invisible characters named', async () => {
     const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
     vi.stubGlobal('navigator', { clipboard: { writeText } })

@@ -4,7 +4,13 @@ import type PMPlugin from '../../main'
 import type { Project, FilterState } from '../../types'
 import { safeAsync } from '../../utils'
 import type { SubView } from '../SubView'
-import { renderTable, refreshTableBody, handleTableKeyDown, ROW_HEIGHT_ESTIMATE } from './TableRenderer'
+import {
+  renderTable,
+  refreshTableBody,
+  handleTableKeyDown,
+  refreshTableViewport,
+  ROW_HEIGHT_ESTIMATE
+} from './TableRenderer'
 import type { SortKey, SortDir, TableState } from './TableRenderer'
 import { updateSelectAllCheckbox } from './TableRow'
 import { renderBulkActionBar } from './BulkActionBar'
@@ -20,6 +26,7 @@ export interface TableViewState {
 export class TableView implements SubView {
   private state: TableState
   private pendingScrollTop: number | null = null
+  private viewportWidth = 0
 
   constructor(
     private container: HTMLElement,
@@ -70,6 +77,7 @@ export class TableView implements SubView {
 
     const ctx = this.makeTableContext()
     renderTable(ctx)
+    this.viewportWidth = this.state.wrapper?.clientWidth ?? 0
     renderBulkActionBar({ ctx, onAction: safeAsync((a) => this.handleBulkAction(a)) })
 
     if (this.pendingScrollTop !== null) {
@@ -82,6 +90,14 @@ export class TableView implements SubView {
       }
       this.pendingScrollTop = null
     }
+  }
+
+  onResize(): void {
+    const wrapper = this.state.wrapper
+    if (!wrapper?.clientWidth || !wrapper.clientHeight) return
+    const columnsReflowed = wrapper.clientWidth !== this.viewportWidth
+    this.viewportWidth = wrapper.clientWidth
+    refreshTableViewport(this.state, columnsReflowed)
   }
 
   handleKeyDown(e: KeyboardEvent): void {

@@ -8,7 +8,7 @@ export type GanttWeekLabel = 'weekNumber' | 'dateRange' | 'both'
 export type ViewMode = 'table' | 'gantt' | 'kanban' | 'backlog' | 'reports'
 export type DueDateFilter = 'any' | 'overdue' | 'this-week' | 'this-month' | 'no-date'
 export type TaskType = 'task' | 'milestone' | 'subtask'
-/** Lightweight planning buckets — the useful part of sprints without ceremony.
+/** Legacy planning buckets kept for existing task files.
  * Triage order: Today first (SOC shift focus), then the horizon widens. */
 export type IssueBucket = 'none' | 'today' | 'tomorrow' | 'this-week' | 'next' | 'later' | 'someday'
 
@@ -395,7 +395,6 @@ export interface PMSettings {
   /** Matches `assignee:me` in the query bar. */
   currentUser: string
   /** Where row/card clicks open the task: the modal or the right-leaf detail panel. */
-  openTaskIn: 'modal' | 'panel'
   /** Disables movement effects (FLIP, entrances, pulses); color transitions remain. */
   reduceAnimations: boolean
   notificationsEnabled: boolean
@@ -634,7 +633,6 @@ export const DEFAULT_SETTINGS: PMSettings = {
   abuseChApiKey: '',
   globalTeamMembers: [],
   currentUser: '',
-  openTaskIn: 'modal',
   reduceAnimations: false,
   kanbanShowSubtasks: false,
   kanbanShowDescriptionPreview: false,

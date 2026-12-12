@@ -88,7 +88,19 @@ export class Chip {
 
   onClick(handler: (e: MouseEvent) => unknown): this {
     this.el.addClass('pm-chip--interactive')
+    this.el.setAttribute('role', 'button')
+    this.el.setAttribute('tabindex', '0')
     this.el.addEventListener('click', handler)
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      const { left, bottom } = this.el.getBoundingClientRect()
+      this.el.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, clientX: left, clientY: bottom, view: this.el.win })
+      )
+    })
     return this
   }
 }

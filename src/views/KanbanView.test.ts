@@ -53,7 +53,7 @@ vi.mock('../ui/motion', () => ({
 
 // The board's inline create routes its makeTask overrides through this patch:
 // before the fix no lane field was set, so a card created inside the 'High'
-// severity lane (or a bucket lane) materialized in a different lane.
+// severity lane materialized in a different lane.
 describe('laneCreatePatch', () => {
   it('sets the severity of a card created in a severity lane', () => {
     expect(laneCreatePatch('severity', 'sev1')).toEqual({ severity: 'sev1' })
@@ -61,14 +61,6 @@ describe('laneCreatePatch', () => {
 
   it('leaves severity unset in the no-severity lane', () => {
     expect(laneCreatePatch('severity', '')).toEqual({})
-  })
-
-  it('sets the bucket of a card created in a bucket lane', () => {
-    expect(laneCreatePatch('bucket', 'this-week')).toEqual({ bucket: 'this-week' })
-  })
-
-  it('keeps the default bucket in the no-bucket lane', () => {
-    expect(laneCreatePatch('bucket', 'none')).toEqual({ bucket: 'none' })
   })
 
   it('assigns the lane assignee in an assignee lane', () => {

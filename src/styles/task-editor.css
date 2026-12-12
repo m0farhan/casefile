@@ -454,12 +454,6 @@ input.pm-pop-field:focus {
   color: var(--text-faint);
   --icon-size: 13px;
 }
-.pm-te-crumb-id {
-  flex-shrink: 0;
-  font-family: var(--font-monospace);
-  font-size: 11px;
-  color: var(--text-faint);
-}
 .pm-te-copyable {
   cursor: pointer;
 }
@@ -519,13 +513,6 @@ input.pm-pop-field:focus {
      (see the @container rule below). */
   container-type: inline-size;
 }
-.pm-te-divider {
-  height: 1px;
-  margin: 14px 0;
-  border: none;
-  background: var(--background-modifier-border);
-}
-
 .pm-te-footer {
   display: flex;
   align-items: center;
@@ -1006,17 +993,65 @@ a.pm-ioc-rep--unknown {
   --pm-desc-line: calc(var(--pm-desc-size) * var(--line-height-normal));
   /* How far left of an item's text its bullet or checkbox is centred. */
   --pm-desc-mark: calc(var(--checkbox-size) / 2 + 0.4em);
+  --pm-desc-height: 164px;
 }
-.pm-modal-desc-section .pm-desc-toolbar {
-  margin-bottom: 0;
+.pm-task-detail .pm-modal-desc-section {
+  --pm-desc-height: 132px;
+}
+.pm-desc-header {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.pm-desc-header .pm-modal-section-title {
+  margin-inline-end: auto;
+  color: var(--gs-ink-muted);
+}
+.pm-desc-modes {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--gs-hairline);
+  border-radius: var(--radius-m);
+  background: var(--gs-surface-1);
+}
+.pm-desc-modes button {
+  height: 26px;
+  padding: 3px 9px;
+  box-shadow: none;
+  background: transparent;
+  color: var(--gs-ink-subtle);
+  font-size: 12px;
+}
+.pm-desc-modes button[aria-pressed='true'] {
+  background: var(--gs-accent-tint);
+  color: var(--gs-accent-hover);
+}
+.pm-desc-empty {
+  color: var(--gs-ink-subtle);
+}
+.pm-case-tools {
+  border-top: 1px solid var(--gs-hairline);
+}
+.pm-case-tools summary {
+  padding: 12px var(--pm-te-pad-inline, 16px);
+  cursor: pointer;
+  color: var(--gs-ink-muted);
+  font-size: var(--font-ui-small);
+  font-weight: 500;
+}
+.pm-case-tools summary:hover {
+  background: var(--gs-hover-step);
 }
 .pm-modal-desc-preview,
 .pm-modal-description .cm-editor {
   box-sizing: border-box;
-  min-height: 80px;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-s);
+  min-height: var(--pm-desc-height);
+  padding: 10px 12px;
+  border: 1px solid var(--gs-hairline);
+  border-radius: var(--radius-m);
+  background: var(--gs-surface-1);
+  overflow-wrap: anywhere;
   font-family: var(--font-text);
   font-size: var(--pm-desc-size);
   line-height: var(--line-height-normal);
@@ -1030,7 +1065,7 @@ a.pm-ioc-rep--unknown {
 }
 /* Blank lines at the end of the text stay as tall as the editor shows them. */
 .pm-modal-desc-preview {
-  padding-bottom: calc(6px + var(--pm-trail, 0) * var(--pm-desc-line));
+  padding-bottom: calc(10px + var(--pm-trail, 0) * var(--pm-desc-line));
 }
 
 /* Blocks: no margins of their own; a gap of --pm-gap source lines before

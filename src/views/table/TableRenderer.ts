@@ -46,9 +46,7 @@ export interface TableContext {
   plugin: PMPlugin
   /** Status definitions in effect for this project, computed once per render pass. */
   statuses: StatusConfig[]
-  /** Resolved once per render pass, beside statuses: a plain board drops the
-   *  Severity column from the header, the rows AND the spacer colspan, and all
-   *  three have to agree or the virtual scroll misaligns. */
+  /** Applies the board's case-specific actions and SLA display. */
   boardType: BoardType
   state: TableState
   onRefresh: () => Promise<void>
@@ -57,7 +55,21 @@ export interface TableContext {
 }
 
 export function renderTable(ctx: TableContext): void {
+  const options = ctx.container.createDiv('pm-table-layout-controls')
+  const columns = options.createEl('button', {
+    cls: 'pm-table-columns-toggle',
+    text: 'All columns',
+    attr: { type: 'button', 'aria-pressed': 'false' }
+  })
   const wrapper = ctx.container.createDiv('pm-table-wrapper')
+  columns.addEventListener('click', () => {
+    const expanded = columns.getAttribute('aria-pressed') !== 'true'
+    columns.setAttribute('aria-pressed', String(expanded))
+    wrapper.toggleClass('pm-table-wrapper--all-columns', expanded)
+    if (!expanded) wrapper.scrollLeft = 0
+    ctx.state.heightCalibrated = false
+    ctx.state.renderWindow?.()
+  })
   ctx.state.wrapper = wrapper
   let scrollScheduled = false
   wrapper.addEventListener('scroll', () => {
@@ -69,6 +81,7 @@ export function renderTable(ctx: TableContext): void {
       // tbody can itself nudge scrollTop (clamping near the edges), which
       // fires another scroll event — without this guard that feeds back into
       // an endless repaint loop.
+      if (ctx.state.wrapper !== wrapper) return
       const { start, end } = computeWindow(ctx.state)
       if (start === ctx.state.windowStart && end === ctx.state.windowEnd) return
       ctx.state.renderWindow?.()
@@ -82,27 +95,31 @@ export function renderTable(ctx: TableContext): void {
 
   // Select-all checkbox
   const selectAllTh = hrow.createEl('th', { cls: 'pm-table-cell-select' })
-  const selectAllCb = selectAllTh.createEl('input', { type: 'checkbox', cls: 'pm-select-all-checkbox' })
+  const selectAllCb = selectAllTh.createEl('input', {
+    type: 'checkbox',
+    cls: 'pm-select-all-checkbox',
+    attr: { 'aria-label': 'Select all visible tickets' }
+  })
   selectAllCb.addEventListener('change', () => {
     const ids = getVisibleTaskIds(ctx.state)
     if (selectAllCb.checked) {
       for (const id of ids) ctx.state.selectedTaskIds.add(id)
     } else {
-      ctx.state.selectedTaskIds.clear()
+      for (const id of ids) ctx.state.selectedTaskIds.delete(id)
     }
     updateSelectCheckboxes(ctx.state)
     ctx.onSelectionChange()
   })
 
-  const cols: { key: SortKey | null; label: string; width?: string }[] = [
-    { key: null, label: '', width: '32px' },
-    { key: 'title', label: 'Task', width: 'auto' },
-    { key: 'status', label: 'Status', width: '130px' },
-    { key: 'severity', label: 'Severity', width: '110px' },
-    { key: 'assignees', label: 'Assignees', width: '140px' },
-    { key: 'due', label: 'Due', width: '110px' },
-    { key: 'progress', label: 'Progress', width: '120px' },
-    { key: null, label: 'Time', width: '90px' }
+  const cols: { key: SortKey | null; label: string; width: string; cls: string }[] = [
+    { key: null, label: '', width: '32px', cls: 'pm-table-cell-expand' },
+    { key: 'title', label: 'Ticket', width: 'auto', cls: 'pm-table-ticket' },
+    { key: 'status', label: 'Status', width: '130px', cls: 'pm-table-status' },
+    { key: 'severity', label: 'Severity', width: '110px', cls: 'pm-table-severity' },
+    { key: 'assignees', label: 'Assignees', width: '140px', cls: 'pm-table-extra-column' },
+    { key: 'due', label: 'Due', width: '110px', cls: 'pm-table-extra-column' },
+    { key: 'progress', label: 'Progress', width: '120px', cls: 'pm-table-extra-column' },
+    { key: null, label: 'Time', width: '90px', cls: 'pm-table-extra-column' }
   ]
   const applySort = (key: SortKey) => {
     if (ctx.state.sortKey === key) {
@@ -149,8 +166,8 @@ export function renderTable(ctx: TableContext): void {
   }
 
   for (const col of cols) {
-    const th = hrow.createEl('th')
-    if (col.width) th.setCssStyles({ width: col.width })
+    const th = hrow.createEl('th', { cls: col.cls })
+    th.setCssProps({ '--pm-table-column-width': col.width })
     if (col.key === 'severity') {
       // The severity cell also carries the SLA countdown chip, so this header
       // hosts two sort targets: severity rank and SLA time-to-breach.
@@ -159,8 +176,8 @@ export function renderTable(ctx: TableContext): void {
       // clocks, so it gets the severity half only.
       wireSortControl(th.createSpan({ text: col.label }), th, col.key, col.label)
       if (ctx.boardType !== 'plain') {
-        th.appendText(' / ')
-        wireSortControl(th.createSpan({ text: 'Breach' }), th, 'sla', 'time to breach')
+        th.createSpan({ text: ' / ', cls: 'pm-table-sla-sort' })
+        wireSortControl(th.createSpan({ text: 'Breach', cls: 'pm-table-sla-sort' }), th, 'sla', 'time to breach')
       }
     } else if (col.key) {
       th.createSpan({ text: col.label })
@@ -170,25 +187,32 @@ export function renderTable(ctx: TableContext): void {
     }
   }
   for (const cf of ctx.project.customFields) {
-    const th = hrow.createEl('th', { text: cf.name })
-    th.setCssStyles({ width: '120px' })
+    const th = hrow.createEl('th', { text: cf.name, cls: 'pm-table-extra-column' })
+    th.setCssProps({ '--pm-table-column-width': '120px' })
   }
 
   // Updated column: sits after custom fields, mirrored by the cell injected in
   // renderWindowRows. Registered before syncHeaderSort so a persisted 'updated'
   // sort paints its indicator on first render.
-  const updatedTh = hrow.createEl('th')
-  updatedTh.setCssStyles({ width: '110px' })
+  const updatedTh = hrow.createEl('th', { cls: 'pm-table-extra-column' })
+  updatedTh.setCssProps({ '--pm-table-column-width': '110px' })
   updatedTh.createSpan({ text: 'Updated' })
   wireSortControl(updatedTh, updatedTh, 'updated', 'Updated')
   syncHeaderSort()
 
   // Actions column header (must be last)
-  const actionsTh = hrow.createEl('th')
-  actionsTh.setCssStyles({ width: '40px' })
+  const actionsTh = hrow.createEl('th', { cls: 'pm-table-cell-actions', attr: { 'aria-label': 'Ticket actions' } })
+  actionsTh.setCssProps({ '--pm-table-column-width': '40px' })
 
   ctx.state.tableBody = table.createEl('tbody')
   fillTableBody(ctx)
+}
+
+/** Fill any rows newly exposed by a resize, and remeasure when columns reflow. */
+export function refreshTableViewport(state: TableState, columnsReflowed: boolean): void {
+  if (columnsReflowed) state.heightCalibrated = false
+  const { start, end } = computeWindow(state)
+  if (!state.heightCalibrated || start !== state.windowStart || end !== state.windowEnd) state.renderWindow?.()
 }
 
 export function refreshTableBody(ctx: TableContext): void {
@@ -258,15 +282,15 @@ function fillTableBody(ctx: TableContext): void {
 
   // When filtering, show all matches regardless of collapsed parent.
   ctx.state.visibleRows = hasActiveFilter ? sorted : sorted.filter((f) => f.visible)
-  ctx.state.renderWindow = () => renderWindowRows(ctx)
+  ctx.state.renderWindow = () => renderWindowRows(ctx, cfg)
   // Data changed: always repaint, even if the window bounds happen to match.
   ctx.state.windowStart = -1
   ctx.state.windowEnd = -1
-  renderWindowRows(ctx)
+  ctx.state.renderWindow()
 }
 
 const ROW_OVERSCAN = 8
-export const ROW_HEIGHT_ESTIMATE = 36
+export const ROW_HEIGHT_ESTIMATE = 52
 
 /** Compute the [start, end) slice of visibleRows that should be rendered for the current scroll position. */
 function computeWindow(state: TableState): { start: number; end: number } {
@@ -289,7 +313,7 @@ function computeWindow(state: TableState): { start: number; end: number } {
  * by spacer rows sized to keep the scrollbar honest. Render cost is
  * O(viewport), independent of project size.
  */
-function renderWindowRows(ctx: TableContext): void {
+function renderWindowRows(ctx: TableContext, cfg: ReturnType<PMPlugin['store']['configFor']>): void {
   const { state } = ctx
   const tbody = state.tableBody
   if (!tbody) return
@@ -304,8 +328,6 @@ function renderWindowRows(ctx: TableContext): void {
 
   tbody.empty()
   if (start > 0) spacerRow(tbody, colCount, start * state.rowHeight)
-  // Resolved once per repaint (configFor scans the task tree for in-use extras).
-  const cfg = ctx.plugin.store.configFor(ctx.project)
   for (let i = start; i < end; i++) {
     renderTaskRow(tbody, rows[i].task, rows[i].depth, ctx, cfg)
     injectUpdatedCell(tbody.lastElementChild, rows[i].task)
@@ -315,8 +337,12 @@ function renderWindowRows(ctx: TableContext): void {
   // "Add task" row
   const addRow = tbody.createEl('tr', { cls: 'pm-table-add-row' })
   const addCell = addRow.createEl('td', { attr: { colspan: String(colCount) } })
-  renderAddButton(addCell, 'Add task', () => {
-    openTaskModal(ctx.plugin, ctx.project, { onSave: () => ctx.onRefresh() })
+  const caseBoard = ctx.boardType !== 'plain'
+  renderAddButton(addCell, caseBoard ? 'Add case' : 'Add task', () => {
+    openTaskModal(ctx.plugin, ctx.project, {
+      defaults: caseBoard && cfg.issueTypes.some(({ id }) => id === 'incident') ? { issueType: 'incident' } : undefined,
+      onSave: () => ctx.onRefresh()
+    })
   })
 
   // Calibrate the estimated row height against a real painted row, exactly
@@ -328,7 +354,7 @@ function renderWindowRows(ctx: TableContext): void {
       state.heightCalibrated = true
       if (Math.abs(first.offsetHeight - state.rowHeight) > 0.5) {
         state.rowHeight = first.offsetHeight
-        renderWindowRows(ctx)
+        renderWindowRows(ctx, cfg)
       }
     }
   }
@@ -344,7 +370,10 @@ function injectUpdatedCell(row: Element | null, task: Task): void {
   if (!(row instanceof HTMLElement)) return
   const actions = row.lastElementChild
   const value = lastUpdated(task)
-  const td = row.createEl('td', { cls: 'pm-table-cell', text: value ? formatDateLong(value) : '—' })
+  const td = row.createEl('td', {
+    cls: 'pm-table-cell pm-table-extra-column',
+    text: value ? formatDateLong(value) : '—'
+  })
   // Tooltip shows the stored timestamp verbatim — no invented precision.
   if (value) td.setAttr('title', value)
   if (actions) row.insertBefore(td, actions)
@@ -371,6 +400,7 @@ export function updateSelectCheckboxes(state: TableState): void {
 // ─── Keyboard handling ──────────────────────────────────────────────────────
 
 export function handleTableKeyDown(e: KeyboardEvent, ctx: TableContext): void {
+  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
   const active = activeDocument.activeElement
   const isInput =
     active instanceof HTMLInputElement ||

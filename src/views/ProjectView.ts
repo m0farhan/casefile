@@ -5,6 +5,7 @@ import {
   Menu,
   WorkspaceLeaf,
   TFile,
+  setIcon,
   setTooltip,
   type TAbstractFile,
   type ViewStateResult
@@ -122,9 +123,10 @@ export class ProjectView extends ItemView {
   private headerEl!: HTMLElement
   private bodyEl!: HTMLElement
   private header: ProjectHeader | null = null
-  private titleEl2!: HTMLElement
+  private milestoneEl: HTMLElement | null = null
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null
   private reloadDebounceTimer: number | null = null
+  private loadRevision = 0
   private initialized = false
   /** File path whose default view mode has been applied, so reloads don't reset a user's mode switch. */
   private defaultViewAppliedFor: string | null = null
@@ -156,6 +158,13 @@ export class ProjectView extends ItemView {
         this.defaultViewAppliedFor = state.filePath
       }
       this.filePath = state.filePath
+      this.cancelScheduledReload()
+      if (!state.keepView) {
+        this.ensureInitialized()
+        this.resetBoard()
+        this.savedTableViewState = null
+        this.bodyEl.createDiv({ cls: 'pm-empty-state', text: 'Loading board…', attr: { role: 'status' } })
+      }
       await this.loadProject()
     }
     await super.setState(state, result as ViewStateResult)
@@ -173,17 +182,18 @@ export class ProjectView extends ItemView {
     return Promise.resolve()
   }
 
+  onResize(): void {
+    if (this.subview instanceof TableView) this.subview.onResize()
+  }
+
   onClose(): Promise<void> {
-    if (this.reloadDebounceTimer !== null) {
-      window.clearTimeout(this.reloadDebounceTimer)
-      this.reloadDebounceTimer = null
-    }
+    this.loadRevision++
+    this.cancelScheduledReload()
     if (this.keydownHandler) {
       this.containerEl.removeEventListener('keydown', this.keydownHandler)
       this.keydownHandler = null
     }
-    this.subview?.destroy?.()
-    this.subview = null
+    this.resetBoard()
     return Promise.resolve()
   }
 
@@ -199,13 +209,33 @@ export class ProjectView extends ItemView {
     const root = this.contentEl
     root.empty()
     root.addClass('pm-root')
-    this.toolbarEl = root.createDiv('pm-toolbar')
+    root.addClass('pm-board-root')
+    this.toolbarEl = root.createDiv('pm-toolbar pm-board-toolbar')
     this.headerEl = root.createDiv('pm-project-header-mount')
     this.bodyEl = root.createDiv('pm-content')
 
     // The SLA chip tick is plugin-level (main.ts) since 2.21 — see PS-08.
 
     this.keydownHandler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        e.key === '/' &&
+        !e.defaultPrevented &&
+        !e.isComposing &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+      ) {
+        const search = this.headerEl.querySelector<HTMLInputElement>('.pm-project-header-search')
+        if (search) {
+          e.preventDefault()
+          e.stopPropagation()
+          search.focus()
+          search.select()
+          return
+        }
+      }
       this.subview?.handleKeyDown?.(e)
     }
     this.containerEl.addEventListener('keydown', this.keydownHandler)
@@ -214,9 +244,9 @@ export class ProjectView extends ItemView {
     }
 
     const reloadIfRelevant = (filePath: string) => {
-      if (!this.project || !this.filePath) return false
+      if (!this.filePath) return false
       const taskFolder = taskFolderForProjectPath(this.filePath)
-      return filePath.startsWith(taskFolder) || filePath === this.filePath
+      return filePath === this.filePath || filePath === taskFolder || filePath.startsWith(`${taskFolder}/`)
     }
     const scheduleReload = (): void => {
       if (this.reloadDebounceTimer !== null) window.clearTimeout(this.reloadDebounceTimer)
@@ -273,22 +303,23 @@ export class ProjectView extends ItemView {
 
   private async loadProject(): Promise<void> {
     this.ensureInitialized()
-    const file = this.app.vault.getAbstractFileByPath(this.filePath)
-    if (!(file instanceof TFile)) {
+    const revision = ++this.loadRevision
+    const path = this.filePath
+    const file = this.app.vault.getAbstractFileByPath(path)
+    const project = file instanceof TFile ? await this.plugin.store.loadProject(file) : null
+    if (revision !== this.loadRevision || path !== this.filePath) return
+    if (!project) {
       this.renderMissingProject()
       return
     }
-    this.project = await this.plugin.store.loadProject(file)
-    if (!this.project) {
-      this.renderMissingProject()
-      return
-    }
+    const boardChanged = !this.project || this.defaultViewAppliedFor !== path
+    this.project = project
     this.plugin.applyCollapsedState(this.project)
     if (this.defaultViewAppliedFor !== this.filePath) {
       this.defaultViewAppliedFor = this.filePath
       this.currentView = this.plugin.store.configFor(this.project).defaultView
     }
-    this.loadFilterFromSettings()
+    if (boardChanged) this.loadFilterFromSettings()
     ;(this.leaf as WorkspaceLeaf & { updateHeader?: () => void }).updateHeader?.()
     this.renderProjectToolbar()
     this.renderProjectHeader()
@@ -298,7 +329,7 @@ export class ProjectView extends ItemView {
   private loadFilterFromSettings(): void {
     const saved = this.plugin.settings.projectFilters[this.filePath]
     if (saved) {
-      this.filter = saved.filter
+      this.filter = copyFilter(saved.filter)
       this.activeSavedViewId = saved.activeSavedViewId
     } else {
       this.filter = makeDefaultFilter()
@@ -312,20 +343,35 @@ export class ProjectView extends ItemView {
     // replacing it whole dropped the lanes on every filter keystroke.
     this.plugin.settings.projectFilters[this.filePath] = {
       ...this.plugin.settings.projectFilters[this.filePath],
-      filter: this.filter,
+      filter: copyFilter(this.filter),
       activeSavedViewId: this.activeSavedViewId
     }
     await this.plugin.saveSettings()
   }
 
   private renderMissingProject(): void {
-    this.toolbarEl.empty()
-    this.headerEl.empty()
-    this.header = null
-    this.bodyEl.empty()
+    this.resetBoard()
     const msg = this.bodyEl.createDiv('pm-empty-state')
     msg.createEl('h3', { text: 'Board not found' })
     msg.createEl('p', { text: `No board at ${this.filePath}. It may have been deleted or renamed.` })
+  }
+
+  private cancelScheduledReload(): void {
+    if (this.reloadDebounceTimer === null) return
+    window.clearTimeout(this.reloadDebounceTimer)
+    this.reloadDebounceTimer = null
+  }
+
+  private resetBoard(): void {
+    this.project = null
+    this.subview?.destroy?.()
+    this.subview = null
+    this.toolbarEl.empty()
+    this.milestoneEl = null
+    this.headerEl.empty()
+    this.header = null
+    this.bodyEl.empty()
+    this.bodyEl.toggleClass('pm-content--kanban', false)
   }
 
   /**
@@ -398,9 +444,8 @@ export class ProjectView extends ItemView {
     if (this.activeSavedViewId !== null) {
       this.activeSavedViewId = null
       this.header?.setActiveSavedViewId(null)
-    } else {
-      this.header?.notifyMutation()
     }
+    this.header?.notifyMutation()
     void this.persistFilter()
     this.refreshSubview()
   }
@@ -409,6 +454,7 @@ export class ProjectView extends ItemView {
     Object.assign(this.filter, makeDefaultFilter())
     this.activeSavedViewId = null
     void this.persistFilter()
+    this.header?.setActiveSavedViewId(null)
     this.header?.refresh()
     this.refreshSubview()
   }
@@ -432,17 +478,19 @@ export class ProjectView extends ItemView {
       // Only a view that opens the table applies its sort. One saved from
       // another view holds just the save-time placeholder, which would reset
       // the analyst's own table sort.
-      if (this.currentView === 'table') {
+      if (this.currentView === 'table' && (!sv.viewMode || sv.viewMode === 'table')) {
         tableState = { sortKey: sv.sortKey as TableViewState['sortKey'], sortDir: sv.sortDir }
       }
     }
     void this.persistFilter()
+    this.header?.setActiveSavedViewId(this.activeSavedViewId)
     this.header?.refresh()
     this.renderCurrentView(tableState)
   }
 
   private async handleSavedViewSave(name: string): Promise<void> {
     if (!this.project) return
+    const project = this.project
     const sortMeta =
       this.subview instanceof TableView ? this.subview.getViewState() : { sortKey: 'status', sortDir: 'asc' as const }
     const sv: SavedView = {
@@ -453,10 +501,18 @@ export class ProjectView extends ItemView {
       sortDir: sortMeta.sortDir,
       viewMode: this.currentView
     }
-    this.project.savedViews.push(sv)
-    this.activeSavedViewId = sv.id
-    await this.plugin.store.saveProject(this.project)
+    const previousActiveId = this.activeSavedViewId
+    project.savedViews.push(sv)
+    try {
+      await this.plugin.store.saveProject(project)
+    } catch (error) {
+      project.savedViews = project.savedViews.filter((view) => view !== sv)
+      throw error
+    }
+    if (this.project !== project) return
+    if (this.activeSavedViewId === previousActiveId) this.activeSavedViewId = sv.id
     void this.persistFilter()
+    this.header?.setActiveSavedViewId(this.activeSavedViewId)
     this.header?.refresh()
   }
 
@@ -477,19 +533,24 @@ export class ProjectView extends ItemView {
 
   private async handleSavedViewDelete(id: string): Promise<void> {
     if (!this.project) return
-    this.project.savedViews = this.project.savedViews.filter((v) => v.id !== id)
+    const project = this.project
+    project.savedViews = project.savedViews.filter((v) => v.id !== id)
     if (this.activeSavedViewId === id) this.activeSavedViewId = null
-    await this.plugin.store.saveProject(this.project)
+    await this.plugin.store.saveProject(project)
+    if (this.project !== project) return
     void this.persistFilter()
+    this.header?.setActiveSavedViewId(this.activeSavedViewId)
     this.header?.refresh()
   }
 
   private refreshSubview(): void {
-    this.subview?.render()
+    if (this.subview?.refresh) this.subview.refresh()
+    else this.subview?.render()
   }
 
   private renderProjectToolbar(): void {
-    if (!this.project) return
+    const project = this.project
+    if (!project) return
     this.toolbarEl.empty()
 
     const left = this.toolbarEl.createDiv('pm-toolbar-left')
@@ -497,10 +558,12 @@ export class ProjectView extends ItemView {
     // opens two controls away. It is the board menu now: the one control on the
     // board that says the word "board", and the one-click way to another one.
     const iconEl = left.createSpan({
-      text: this.project.icon,
+      text: project.icon,
       cls: 'pm-toolbar-icon',
       attr: { 'aria-label': 'Switch board', role: 'button', tabindex: '0' }
     })
+    const chevron = iconEl.createSpan('pm-toolbar-switch-chevron')
+    setIcon(chevron, 'chevron-down')
     setTooltip(iconEl, 'Switch board')
     iconEl.addEventListener('click', (e) => {
       void this.showBoardMenu(e)
@@ -514,84 +577,81 @@ export class ProjectView extends ItemView {
       }
     })
 
-    this.titleEl2 = left.createEl('h2', { text: this.project.title, cls: 'pm-toolbar-title' })
-    this.titleEl2.contentEditable = 'true'
-    this.titleEl2.addEventListener(
+    const title = left.createEl('h2', { text: project.title, cls: 'pm-toolbar-title' })
+    title.contentEditable = 'true'
+    title.addEventListener('keydown', (e) => {
+      if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') title.textContent = project.title
+      title.blur()
+    })
+    title.addEventListener(
       'blur',
       safeAsync(async () => {
-        if (!this.project) return
-        const next = this.titleEl2.textContent?.trim() ?? ''
+        if (this.project !== project) return
+        const next = title.textContent?.trim() ?? ''
         // A board title cannot be empty (the board dialog refuses one too), and
         // an unchanged blur is not an edit: it used to rewrite the board note
         // and restamp updatedAt. Either way the header shows the real title.
-        if (!next || next === this.project.title) {
-          this.titleEl2.textContent = this.project.title
+        if (!next || next === project.title) {
+          title.textContent = project.title
           return
         }
         // Title set before the rename so re-renders mid-move already show
         // it. v3: the board folder and file carry the new name; on refusal
         // (target folder occupied) revert the header and keep the old title.
-        const prev = this.project.title
-        this.project.title = next
-        if (!(await this.plugin.renameProjectFiles(this.project, next))) {
-          this.project.title = prev
-          this.titleEl2.textContent = prev
+        const prev = project.title
+        project.title = next
+        if (!(await this.plugin.renameProjectFiles(project, next))) {
+          project.title = prev
+          title.textContent = prev
           return
         }
-        this.filePath = this.project.filePath
-        await this.plugin.store.saveProject(this.project)
+        if (this.project === project) this.filePath = project.filePath
+        await this.plugin.store.saveProject(project)
       })
     )
 
-    new ViewSwitcher<ViewMode>(this.toolbarEl, {
-      options: [
-        { id: 'table', icon: 'table', label: 'Table' },
-        { id: 'gantt', icon: 'git-fork', label: 'Gantt' },
-        { id: 'kanban', icon: 'layout-dashboard', label: 'Board' },
-        { id: 'backlog', icon: 'rows-3', label: 'Backlog' },
-        { id: 'reports', icon: 'bar-chart-3', label: 'Reports' }
-      ],
-      active: this.currentView,
-      onChange: (mode) => {
-        this.currentView = mode
-        this.renderCurrentView()
-      }
-    })
-
     const right = this.toolbarEl.createDiv('pm-toolbar-right')
+    const config = this.plugin.store.configFor(project)
+    const caseBoard = config.boardType === 'case'
+    const defaultToIncident = caseBoard && config.issueTypes.some(({ id }) => id === 'incident')
     new ButtonComponent(right)
-      .setButtonText('+ add task')
+      .setButtonText(caseBoard ? 'Add case' : 'Add task')
       .setCta()
       .onClick(() => {
         if (!this.project) return
         openTaskModal(this.plugin, this.project, {
+          defaults: defaultToIncident ? { issueType: 'incident' } : undefined,
           onSave: async () => {
             await this.refreshProject()
           }
         })
       })
 
-    if (this.currentView === 'gantt') {
-      new ButtonComponent(right).setButtonText('+ milestone').onClick(() => {
-        if (!this.project) return
-        openTaskModal(this.plugin, this.project, {
-          // No start: the Start field is hidden for a milestone, so a default
-          // of today was saved unseen, and its dependency arrow ended there.
-          defaults: { type: 'milestone', start: '' },
-          onSave: async () => {
-            await this.refreshProject()
-          }
-        })
+    this.milestoneEl = new ButtonComponent(right).setButtonText('Add milestone').onClick(() => {
+      if (!this.project) return
+      openTaskModal(this.plugin, this.project, {
+        // No start: the Start field is hidden for a milestone, so a default
+        // of today was saved unseen, and its dependency arrow ended there.
+        defaults: { type: 'milestone', start: '' },
+        onSave: async () => {
+          await this.refreshProject()
+        }
       })
+    }).buttonEl
+    this.milestoneEl.hidden = this.currentView !== 'gantt'
+
+    if (caseBoard) {
+      new ExtraButtonComponent(right)
+        .setIcon('clipboard-paste')
+        .setTooltip('New case from pasted alert')
+        .onClick(() => {
+          if (!this.project) return
+          new AlertIntakeModal(this.plugin.app, this.plugin, this.project, () => this.refreshProject()).open()
+        })
     }
-
-    new ExtraButtonComponent(right)
-      .setIcon('clipboard-paste')
-      .setTooltip('New case from pasted alert')
-      .onClick(() => {
-        if (!this.project) return
-        new AlertIntakeModal(this.plugin.app, this.plugin, this.project, () => this.refreshProject()).open()
-      })
 
     // Beside the paste door on purpose: both are intake. One takes the alert a
     // tool raised, the other takes the mail a user reported, and an analyst
@@ -615,6 +675,22 @@ export class ProjectView extends ItemView {
       .onClick(() => {
         openProjectModal(this.plugin, { project: this.project, onSave: (updated) => this.onBoardSaved(updated) })
       })
+
+    new ViewSwitcher<ViewMode>(this.toolbarEl, {
+      options: [
+        { id: 'kanban', icon: 'layout-dashboard', label: 'Board' },
+        { id: 'table', icon: 'table', label: 'Table' },
+        { id: 'backlog', icon: 'rows-3', label: 'Backlog' },
+        { id: 'gantt', icon: 'git-fork', label: 'Gantt' },
+        { id: 'reports', icon: 'bar-chart-3', label: 'Reports' }
+      ],
+      active: this.currentView,
+      onChange: (mode) => {
+        this.currentView = mode
+        if (this.milestoneEl) this.milestoneEl.hidden = mode !== 'gantt'
+        this.renderCurrentView()
+      }
+    })
   }
 
   /** `tableState` is a sort to open the table with (a saved view's), applied over the one captured from the old table. */
@@ -634,8 +710,6 @@ export class ProjectView extends ItemView {
       if (this.currentView === 'table') {
         savedTableScrollTop = this.subview.getScrollTop()
       }
-    } else if (this.currentView !== 'table') {
-      this.savedTableViewState = null
     }
     if (tableState) this.savedTableViewState = tableState
 
@@ -647,10 +721,11 @@ export class ProjectView extends ItemView {
       return
     }
 
+    const mount = this.bodyEl.createDiv('pm-subview')
     switch (this.currentView) {
       case 'table': {
         const table = new TableView(
-          this.bodyEl,
+          mount,
           this.project,
           this.plugin,
           () => this.refreshProject(),
@@ -662,20 +737,20 @@ export class ProjectView extends ItemView {
         break
       }
       case 'gantt': {
-        const gantt = new GanttView(this.bodyEl, this.project, this.plugin, () => this.refreshProject(), this.filter)
+        const gantt = new GanttView(mount, this.project, this.plugin, () => this.refreshProject(), this.filter)
         if (savedGanttScroll) gantt.setPendingScroll(savedGanttScroll)
         if (savedGanttLabelWidth !== null) gantt.setLabelWidth(savedGanttLabelWidth)
         this.subview = gantt
         break
       }
       case 'kanban':
-        this.subview = new KanbanView(this.bodyEl, this.project, this.plugin, () => this.refreshProject(), this.filter)
+        this.subview = new KanbanView(mount, this.project, this.plugin, () => this.refreshProject(), this.filter)
         break
       case 'backlog':
-        this.subview = new BacklogView(this.bodyEl, this.project, this.plugin, () => this.refreshProject(), this.filter)
+        this.subview = new BacklogView(mount, this.project, this.plugin, () => this.refreshProject(), this.filter)
         break
       case 'reports':
-        this.subview = new ReportsView(this.bodyEl, this.project, this.plugin, () => this.refreshProject(), this.filter)
+        this.subview = new ReportsView(mount, this.project, this.plugin, () => this.refreshProject(), this.filter)
         break
     }
     this.bodyEl.toggleClass('pm-content--kanban', this.currentView === 'kanban')
@@ -695,10 +770,7 @@ export class ProjectView extends ItemView {
    */
   async refreshProject(): Promise<void> {
     if (!this.project) return
-    if (this.reloadDebounceTimer !== null) {
-      window.clearTimeout(this.reloadDebounceTimer)
-      this.reloadDebounceTimer = null
-    }
+    this.header?.notifyMutation()
     if (this.subview?.refresh) {
       this.subview.refresh()
     } else if (this.subview) {

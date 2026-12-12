@@ -5,7 +5,7 @@ import type PMPlugin from '../../main'
 import { ProjectStore } from '../../store/ProjectStore'
 import { DEFAULT_SETTINGS, makeDefaultFilter, makeTask, type Project, type Task } from '../../types'
 import { confirmDialog, openTaskModal } from '../../ui/ModalFactory'
-import { handleTableKeyDown, refreshTableBody, type TableContext } from './TableRenderer'
+import { handleTableKeyDown, refreshTableBody, refreshTableViewport, type TableContext } from './TableRenderer'
 
 // The stub carries no view or modal classes; the import chain only needs them to exist.
 vi.mock('obsidian', async (importOriginal) => {
@@ -105,6 +105,29 @@ async function table(
   refreshTableBody(ctx)
   return { ctx, store, project, tasks }
 }
+
+describe('ticket viewport', () => {
+  it('paints rows newly exposed by a taller pane and recalibrates after a width change', async () => {
+    const { ctx } = await table([])
+    ctx.state.visibleRows = Array.from({ length: 60 }, () => ({}) as TableContext['state']['visibleRows'][number])
+    const wrapper = { clientHeight: 180, scrollTop: 0, querySelector: () => null }
+    ctx.state.wrapper = wrapper as unknown as HTMLElement
+    ctx.state.windowStart = 0
+    ctx.state.windowEnd = 13
+    ctx.state.heightCalibrated = true
+    const renderWindow = vi.fn<() => void>()
+    ctx.state.renderWindow = renderWindow
+    refreshTableViewport(ctx.state, false)
+    expect(renderWindow).not.toHaveBeenCalled()
+    wrapper.clientHeight = 360
+    refreshTableViewport(ctx.state, false)
+    expect(renderWindow).toHaveBeenCalledOnce()
+    ctx.state.windowEnd = 18
+    refreshTableViewport(ctx.state, true)
+    expect(renderWindow).toHaveBeenCalledTimes(2)
+    expect(ctx.state.heightCalibrated).toBe(false)
+  })
+})
 
 describe('table selection', () => {
   it('a task deleted elsewhere leaves the selection, so the bar counts live tasks', async () => {

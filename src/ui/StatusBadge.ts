@@ -22,6 +22,7 @@ export function renderStatusBadge(
     .setDot(!config?.icon)
     .onClick((e) => {
       const menu = new Menu()
+      if (!e.isTrusted) menu.setUseNativeMenu(false)
       for (const s of statuses) {
         menu.addItem((item) => {
           item
@@ -36,6 +37,8 @@ export function renderStatusBadge(
     })
   const icon = namedIcon(config)
   if (icon) badge.setLeadingIcon(icon)
+  badge.el.setAttribute('aria-haspopup', 'menu')
+  badge.el.setAttribute('aria-label', `Change status (${config?.label ?? task.status})`)
   return badge.el
 }
 

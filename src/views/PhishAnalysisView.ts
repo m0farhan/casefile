@@ -40,10 +40,7 @@ import {
 import { defangCopyMenu } from '../ui/defangMenu'
 import { defangIoc, visibleName } from '../soc/ioc'
 import { openProjectPicker, openTaskModal } from '../ui/ModalFactory'
-import { makeTask } from '../types'
-import { TaskFileNameConflictError } from '../store/ProjectStore'
-import { BOARD_REFUSAL, TITLE_REFUSAL } from '../modals/TaskModal'
-import { getDefaultPriorityId, getDefaultStatusId, safeAsync } from '../utils'
+import { safeAsync } from '../utils'
 
 /**
  * A phishing email, read offline.
@@ -63,6 +60,8 @@ import { getDefaultPriorityId, getDefaultStatusId, safeAsync } from '../utils'
  */
 /** How much body is painted on screen. The full text always reaches the report. */
 const BODY_PREVIEW = 4000
+const MAX_FILE_BYTES = 32 * 1024 * 1024
+const FILE_SUGGESTION_LIMIT = 50
 
 /** PDF pages drawn up front; the rest wait behind a disclosure, as long lists do. */
 const PAGE_TEXT_EAGER = 3
@@ -74,7 +73,7 @@ const PAGE_TEXT_EAGER = 3
  */
 const NUMBER = new Intl.NumberFormat()
 
-type TabId = 'message' | 'links' | 'attachments' | 'body' | 'indicators'
+type TabId = 'triage' | 'message' | 'links' | 'attachments' | 'body' | 'indicators'
 
 export const PHISH_VIEW_TYPE = 'casefile-phish-analysis'
 
@@ -98,7 +97,7 @@ export class PhishAnalysisView extends ItemView {
   /** Monotonic: a slow run must never overwrite the result of a newer one. */
   private runId = 0
   private debounce: number | null = null
-  private tab: TabId = 'message'
+  private tab: TabId = 'triage'
   private tabStrip: HTMLElement | null = null
   private input: HTMLTextAreaElement | null = null
   /** Says which file is being analysed while the paste box is empty. */
@@ -139,56 +138,75 @@ export class PhishAnalysisView extends ItemView {
     contentEl.createEl('h2', { cls: 'pm-phish-view-title', text: 'Analyse a phishing email' })
     contentEl.createEl('p', {
       cls: 'pm-headers-meta',
-      text: 'Paste the headers or the whole message, or load a .eml from the vault. Nothing is rendered, resolved or sent — every line below is read from what you gave it.'
+      text: 'Paste a message or drop an .eml file to analyse it offline.'
     })
 
     const input = contentEl.createEl('textarea', {
       cls: 'pm-headers-input',
-      attr: { placeholder: 'Received: from …', rows: '5', spellcheck: 'false' }
+      attr: { placeholder: 'Received: from …', rows: '5', spellcheck: 'false', 'aria-label': 'Email source' }
     })
     const loadNote = contentEl.createDiv('pm-headers-note pm-phish-loaded')
+    const status = contentEl.createDiv({
+      cls: 'pm-headers-note pm-phish-read-status',
+      attr: { role: 'status' }
+    })
     // Outside the scroll box: the strip that switches panes must stay put, or
     // it scrolls off the top of a long pane and the only way back is to scroll
     // up through the thing you were trying to leave.
-    this.tabStrip = contentEl.createDiv('pm-headers-tabs')
-    const out = contentEl.createDiv('pm-headers-out')
+    const tabs = contentEl.createDiv('pm-headers-tabs pm-hidden')
+    this.tabStrip = tabs
+    const out = contentEl.createDiv('pm-headers-out pm-hidden')
     defangCopyMenu(out)
     const row = contentEl.createDiv('pm-modal-btn-row')
 
     const resetBtn = new ButtonComponent(row).setButtonText('Reset').setDisabled(true)
     setTooltip(resetBtn.buttonEl, 'Clear the message and its analysis to start another')
-    const loadBtn = new ButtonComponent(row).setButtonText('Load .eml')
+    const fileInput = row.createEl('input', {
+      cls: 'pm-hidden',
+      attr: { type: 'file', accept: '.eml,message/rfc822' }
+    })
+    new ButtonComponent(row).setButtonText('Open local .eml').onClick(() => fileInput.click())
+    const loadBtn = new ButtonComponent(row).setButtonText('Load .eml from vault')
     setTooltip(loadBtn.buttonEl, 'Read a .eml file already in this vault')
     const copyBtn = new ButtonComponent(row).setButtonText('Copy report').setDisabled(true)
     const iocBtn = new ButtonComponent(row).setButtonText('Copy indicators').setDisabled(true)
-    const caseBtn = new ButtonComponent(row).setButtonText('Create case').setCta().setDisabled(true)
-    // From the moment the message changes until its analysis lands, the report
-    // on screen is the previous message's. These three act on that report, so
-    // they wait: a case filed in that window was the old mail under the new
-    // one's name.
-    const stale = (): void => {
-      copyBtn.setDisabled(true)
-      iocBtn.setDisabled(true)
-      caseBtn.setDisabled(true)
+    const caseBtn = new ButtonComponent(row).setButtonText('Draft case').setCta().setDisabled(true)
+    const showResults = (report: PhishReport | null): void => {
+      tabs.toggleClass('pm-hidden', !report)
+      out.toggleClass('pm-hidden', !report)
+      copyBtn.setDisabled(!report)
+      iocBtn.setDisabled(!report?.indicators.length)
+      caseBtn.setDisabled(!report)
     }
 
     const refresh = safeAsync(async () => {
+      this.debounce = null
       const run = ++this.runId
-      stale()
+      showResults(null)
       const raw = this.loaded ?? input.value
-      const report = raw.trim()
-        ? await analysePhishing(raw, this.plugin.settings.ownedAssets, this.plugin.settings.phishBrands)
-        : null
+      resetBtn.setDisabled(!raw)
+      status.setText(raw.trim() ? 'Analysing message…' : '')
+      let report: PhishReport | null = null
+      try {
+        if (raw.trim()) {
+          report = await analysePhishing(raw, this.plugin.settings.ownedAssets, this.plugin.settings.phishBrands)
+        }
+      } catch {
+        if (run !== this.runId) return
+        this.report = null
+        this.render(out)
+        status.setText('Could not analyse this message.')
+        return
+      }
       // A newer keystroke already started: drop this result on the floor
       // rather than painting a stale message over the current one.
       if (run !== this.runId) return
       this.raw = raw
       this.report = report
+      status.setText('')
       resetBtn.setDisabled(!raw)
-      copyBtn.setDisabled(!report)
-      caseBtn.setDisabled(!report)
-      iocBtn.setDisabled(!report?.indicators.length)
       this.render(out)
+      showResults(report)
       // Re-reads getDisplayText, so the tab takes the new subject — or goes
       // back to "Phishing analysis" after Reset. obsidian.d.ts does not declare
       // updateHeader, so it is looked for rather than assumed: on a build
@@ -207,9 +225,13 @@ export class PhishAnalysisView extends ItemView {
     // Debounced: the full parse hashes every attachment, and running it on
     // each keystroke of a pasted 4MB message locks the UI thread.
     input.addEventListener('input', () => {
-      stale()
+      this.runId++
+      showResults(null)
+      resetBtn.setDisabled(!input.value)
+      status.setText(input.value.trim() ? 'Analysing message…' : '')
       // Typing replaces a loaded message: the box is the message again.
       this.loaded = null
+      input.toggleClass('pm-phish-input--file-loaded', false)
       loadNote.setText('')
       if (this.debounce !== null) window.clearTimeout(this.debounce)
       this.debounce = window.setTimeout(refresh, 300)
@@ -219,12 +241,66 @@ export class PhishAnalysisView extends ItemView {
     resetBtn.onClick(() => {
       if (this.debounce !== null) window.clearTimeout(this.debounce)
       this.debounce = null
-      this.tab = 'message'
+      this.tab = 'triage'
       this.loaded = null
+      input.toggleClass('pm-phish-input--file-loaded', false)
       loadNote.setText('')
       input.value = ''
       refresh()
       input.focus()
+    })
+    const readMessage = async (name: string, size: number, read: () => Promise<string>): Promise<void> => {
+      if (!/\.eml$/i.test(name) || size > MAX_FILE_BYTES) {
+        new Notice('Choose an .eml file up to 32 MiB.')
+        return
+      }
+      if (this.debounce !== null) window.clearTimeout(this.debounce)
+      this.debounce = null
+      const readId = ++this.runId
+      showResults(null)
+      resetBtn.setDisabled(false)
+      status.setText('Reading email…')
+      let text: string | null = null
+      try {
+        text = await read()
+      } catch {
+        // A failed read and an empty file both leave the current message intact.
+      }
+      if (readId !== this.runId) return
+      if (text?.trim()) {
+        this.analyse(text, `${visibleName(name)} (${NUMBER.format(size)} bytes)`)
+        return
+      }
+
+      const problem = text === null ? 'Could not read this email file.' : 'This email file is empty.'
+      const previous = this.loaded ?? input.value
+      if (this.raw === previous) {
+        showResults(this.report)
+        resetBtn.setDisabled(!previous)
+        status.setText(problem)
+      } else {
+        new Notice(problem)
+        refresh()
+      }
+    }
+    const readLocal = (file: File): void => {
+      void readMessage(file.name, file.size, () => file.text())
+    }
+    fileInput.addEventListener('change', () => {
+      const [file] = Array.from(fileInput.files ?? [])
+      fileInput.value = ''
+      if (file) readLocal(file)
+    })
+    contentEl.addEventListener('dragover', (event) => {
+      if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) event.preventDefault()
+    })
+    contentEl.addEventListener('drop', (event) => {
+      const files = event.dataTransfer?.files
+      if (!files?.length) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (files.length === 1) readLocal(files[0])
+      else new Notice('Drop one .eml file at a time.')
     })
     loadBtn.onClick(
       safeAsync(async () => {
@@ -233,23 +309,26 @@ export class PhishAnalysisView extends ItemView {
           new Notice('No .eml files in this vault.')
           return
         }
-        // safeAsync, not a bare promise: a file moved while the picker was open
-        // fails the read, and that must say so rather than do nothing.
         openEmlPicker(
           this.plugin,
           files,
-          safeAsync(async (file) => {
-            const text = await this.app.vault.cachedRead(file)
-            this.analyse(text, `${visibleName(file.name)} (${NUMBER.format(file.stat.size)} bytes)`)
-          })
+          (file) => void readMessage(file.name, file.stat.size, () => this.app.vault.cachedRead(file))
         )
       })
     )
+    const copyToClipboard = async (text: string, label: string, confirmation: string): Promise<void> => {
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        new Notice(`Could not copy ${label}. Check clipboard access and try again.`)
+        return
+      }
+      new Notice(confirmation)
+    }
     copyBtn.onClick(
       safeAsync(async () => {
         if (!this.report) return
-        await navigator.clipboard.writeText(formatPhishReport(this.report))
-        new Notice('Analysis copied')
+        await copyToClipboard(formatPhishReport(this.report), 'the report', 'Analysis copied')
       })
     )
     iocBtn.onClick(
@@ -258,8 +337,11 @@ export class PhishAnalysisView extends ItemView {
         // and a block list pasted from the clipboard then never matches.
         const lines = (this.report?.indicators ?? []).map(visibleName)
         if (!lines.length) return
-        await navigator.clipboard.writeText(lines.join('\n'))
-        new Notice(`Copied ${lines.length} indicator${lines.length === 1 ? '' : 's'}`)
+        await copyToClipboard(
+          lines.join('\n'),
+          'the indicators',
+          `Copied ${lines.length} indicator${lines.length === 1 ? '' : 's'}`
+        )
       })
     )
     caseBtn.onClick(safeAsync(async () => this.createCase()))
@@ -277,87 +359,40 @@ export class PhishAnalysisView extends ItemView {
     if (!this.input || !this.loadNote || !this.refresh) return
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     this.debounce = null
+    this.tab = 'triage'
     this.loaded = text
     this.input.value = ''
-    this.loadNote.setText(`Loaded ${source}. Analysed in full; not shown here.`)
+    this.input.toggleClass('pm-phish-input--file-loaded', true)
+    this.loadNote.setText(`Loaded ${source}.`)
     this.refresh()
   }
 
-  /**
-   * Open a case carrying the whole analysis.
-   *
-   * The description is the report verbatim, so the case records what was read
-   * and not a summary of it, and the indicators arrive already typed. Severity
-   * and verdict are deliberately left unset: this modal has no opinion, and a
-   * case born with a verdict is a case nobody judged.
-   */
+  /** Let the analyst review the title and evidence before creating the case note. */
   private async createCase(): Promise<void> {
-    // Read once, here. A new analysis can land while the board picker is open,
-    // and a case whose title came from one message and whose description came
-    // from the next describes neither.
     const report = this.report
     const raw = this.raw
-    if (!report) return
-    const projects = await this.plugin.store.loadAllProjects(this.plugin.settings.projectsFolder)
+    const input = this.input
+    if (!report || !input) return
+    const boards = await this.plugin.store.loadAllProjects(this.plugin.settings.projectsFolder)
+    if (input !== this.input) return
+    const projects = boards.filter((project) => this.plugin.store.configFor(project).boardType !== 'plain')
     if (!projects.length) {
-      new Notice('No boards yet. Create a board first.')
+      new Notice('Create a case board before drafting an incident.')
       return
     }
-    // The sender wrote the subject, so it is escaped as the tab title is.
+
     const title = visibleName(subjectOf(report)) || 'Reported phishing email'
-    // Built from the PARSED message by the same code as the Indicators tab,
-    // so a lure a structure reader found inside a PDF is on the case too.
-    const iocs = caseIocs(report, raw)
-    // safeAsync, not a bare promise: the caller's own guard has returned by
-    // the time a board is picked, so anything thrown here was never seen.
-    openProjectPicker(
-      this.plugin,
-      projects,
-      safeAsync(async (project) => {
-        const config = this.plugin.store.configFor(project)
-        const task = makeTask({
-          // Cut by UTF-16 unit, then a half emoji dropped: the note keeps the
-          // title as written, so half a surrogate would be saved as U+FFFD.
-          // Not Array.from, which would walk a subject that can be megabytes.
-          title: title.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''),
-          issueType: 'incident',
-          status: getDefaultStatusId(config.statuses),
-          priority: getDefaultPriorityId(config.priorities),
-          tags: ['phishing'],
-          assignees: this.plugin.settings.currentUser ? [this.plugin.settings.currentUser] : [],
-          description: formatPhishReport(report),
-          iocs
-        })
-        try {
-          await this.plugin.store.insertTask(project, task)
-        } catch (err) {
-          // Two mails can share a subject, and a subject IS the title here, so
-          // this is the ordinary case rather than the exotic one. It used to
-          // throw past the caller, leaving the modal open with no explanation
-          // and the board's in-memory copy holding a case that was never saved.
-          if (err instanceof TaskFileNameConflictError) {
-            new Notice(`Case not created: a note named "${err.fileName}" already exists.`)
-            return
-          }
-          // The store's own refusals say why (see TaskModal): a subject of only
-          // dots has no character a file name can keep.
-          if (
-            err instanceof Error &&
-            (err.message.startsWith(TITLE_REFUSAL) || err.message.startsWith(BOARD_REFUSAL))
-          ) {
-            new Notice(`Case not created. ${err.message}`)
-            return
-          }
-          throw err
-        }
-        // An open board draws the new case now, not on some later redraw that
-        // makes the create read as failed (as the case switcher in ModalFactory).
-        this.plugin.refreshProjectViews()
-        // The analysis stays open. A modal had to close to show the case; a tab
-        // is exactly where the evidence should sit while the case is written.
-        openTaskModal(this.plugin, project, { task, onSave: () => this.plugin.refreshProjectViews() })
-      })
-    )
+    const defaults = {
+      title: title.slice(0, 120).replace(/[\uD800-\uDBFF]$/, ''),
+      issueType: 'incident',
+      tags: ['phishing'],
+      description: formatPhishReport(report),
+      iocs: caseIocs(report, raw)
+    }
+    openProjectPicker(this.plugin, projects, (project) => {
+      if (input !== this.input) return
+      openTaskModal(this.plugin, project, { defaults, onSave: () => this.plugin.refreshProjectViews() })
+    })
   }
 
   /**
@@ -376,6 +411,7 @@ export class PhishAnalysisView extends ItemView {
     }
 
     const tabs: { id: TabId; label: string }[] = [
+      { id: 'triage', label: 'Triage' },
       { id: 'message', label: 'Message' },
       { id: 'links', label: `Links (${report.links.length})` },
       {
@@ -388,6 +424,12 @@ export class PhishAnalysisView extends ItemView {
     const strip = this.tabStrip ?? out.createDiv('pm-headers-tabs')
     strip.empty()
     const panel = out.createDiv('pm-headers-panel')
+    const selectTab = (id: TabId): void => {
+      this.tab = id
+      this.render(out)
+      out.scrollTop = 0
+      strip.querySelector<HTMLElement>('.pm-headers-tab.is-on')?.focus()
+    }
     for (const tab of tabs) {
       const on = this.tab === tab.id
       // aria-pressed says which pane is showing; the underline alone said it
@@ -398,16 +440,93 @@ export class PhishAnalysisView extends ItemView {
         attr: { 'aria-pressed': String(on) }
       })
       button.toggleClass('is-on', on)
-      button.addEventListener('click', () => {
-        this.tab = tab.id
-        this.render(out)
-        // The strip was rebuilt, so the button that had focus is gone and focus
-        // fell to the page. Hand it to the new one, or a keyboard user starts
-        // the strip again after every switch.
-        strip.querySelector<HTMLElement>('.pm-headers-tab.is-on')?.focus()
-      })
+      button.addEventListener('click', () => selectTab(tab.id))
     }
-    this.renderPanel(panel, report)
+    if (this.tab === 'triage') this.renderTriage(panel, report, selectTab)
+    else this.renderPanel(panel, report)
+  }
+
+  private renderTriage(panel: HTMLElement, report: PhishReport, selectTab: (id: TabId) => void): void {
+    const headers = report.headers
+    const lead = panel.createDiv('pm-phish-triage-heading')
+    lead.createEl('h3', { text: visibleName(subjectOf(report)) || 'No subject recorded' })
+    lead.createDiv({
+      cls: 'pm-headers-note',
+      text: headers.fromAddress ? `From ${visibleName(headers.fromAddress)}` : 'No sender address recorded'
+    })
+
+    const links = panel.createDiv('pm-phish-triage-links')
+    const jump = (tab: TabId, count: number, label: string, extra = ''): void => {
+      const button = links.createEl('button', { cls: 'pm-phish-triage-link', attr: { type: 'button' } })
+      button.createSpan({ cls: 'pm-phish-triage-count', text: NUMBER.format(count) })
+      button.createSpan({ text: label })
+      if (extra) button.createSpan({ cls: 'pm-phish-triage-extra', text: extra })
+      button.addEventListener('click', () => selectTab(tab))
+    }
+    jump('message', headers.hops.length, 'Delivery hops')
+    jump(
+      'links',
+      report.links.length,
+      'Links',
+      report.droppedLinks ? `+${NUMBER.format(report.droppedLinks)} omitted` : ''
+    )
+    jump(
+      'attachments',
+      report.attachments.length,
+      'Attachments',
+      report.inlineImages.length ? `${NUMBER.format(report.inlineImages.length)} inline images` : ''
+    )
+    jump('indicators', report.indicators.length, 'Indicators')
+    if ([report, ...report.forwarded].some((body) => /\S/.test(body.text) || /\S/.test(body.htmlSource))) {
+      const body = panel.createEl('button', {
+        cls: 'pm-phish-read-body',
+        text: 'Read message body',
+        attr: { type: 'button' }
+      })
+      body.addEventListener('click', () => selectTab('body'))
+    }
+
+    const claims = panel.createDiv('pm-phish-triage-section')
+    claims.createEl('h4', { text: 'Authentication claims' })
+    claims.createDiv({
+      cls: 'pm-headers-note',
+      text: headers.auth.length
+        ? 'Check the asserting server before relying on these header results.'
+        : 'No authentication claims were recorded in the supplied headers.'
+    })
+    for (const claim of headers.auth.slice(0, 9)) {
+      const row = claims.createDiv('pm-phish-triage-claim')
+      row.createSpan({ cls: 'pm-headers-label', text: claim.mechanism.toUpperCase() })
+      row.createSpan({ cls: `pm-headers-result ${resultClass(claim.result)}`, text: visibleName(claim.result) })
+      row.createSpan({ cls: 'pm-headers-by', text: visibleName(claim.assertedBy) })
+    }
+    if (headers.auth.length > 9) {
+      claims.createDiv({ cls: 'pm-headers-note', text: `${headers.auth.length - 9} more claims in Message.` })
+    }
+
+    const findings = [
+      ...headers.observations.filter((observation) => !observation.aligned).map((observation) => observation.text),
+      ...report.senderFacts
+    ]
+    if (findings.length) {
+      const section = panel.createDiv('pm-phish-triage-section')
+      section.createEl('h4', { text: 'Header and sender observations' })
+      const list = section.createEl('ul')
+      for (const finding of findings.slice(0, 6)) list.createEl('li', { text: visibleName(finding) })
+      if (findings.length > 6) {
+        section.createDiv({ cls: 'pm-headers-note', text: `${findings.length - 6} more observations in Message.` })
+      }
+    }
+    if (report.notes.length) {
+      const section = panel.createDiv('pm-phish-triage-section')
+      section.createEl('h4', { text: 'Parser notes' })
+      const list = section.createEl('ul')
+      for (const note of report.notes.slice(0, 3)) list.createEl('li', { text: visibleName(note) })
+      if (report.notes.length > 3) {
+        const more = section.createEl('button', { text: 'View all parser notes', attr: { type: 'button' } })
+        more.addEventListener('click', () => selectTab('indicators'))
+      }
+    }
   }
 
   private renderPanel(panel: HTMLElement, report: PhishReport): void {
@@ -551,32 +670,56 @@ export class PhishAnalysisView extends ItemView {
     }
 
     if (this.tab === 'body') {
-      const showText = (host: HTMLElement, trimmed: string): void => {
-        host.createEl('pre', { cls: 'pm-headers-pre', text: trimmed.slice(0, BODY_PREVIEW) })
-        if (trimmed.length > BODY_PREVIEW) {
-          host.createDiv({
-            cls: 'pm-headers-note',
-            text: `Showing the first ${NUMBER.format(BODY_PREVIEW)} of ${NUMBER.format(trimmed.length)} characters here. The copied report and the case carry all of it.`
-          })
+      const showText = (host: HTMLElement, text: string): void => {
+        const pre = host.createEl('pre', { cls: 'pm-headers-pre pm-phish-body-text' })
+        if (text.length <= BODY_PREVIEW) {
+          pre.setText(text)
+          return
+        }
+        const controls = host.createDiv('pm-phish-body-controls')
+        const previous = new ButtonComponent(controls).setButtonText('Previous excerpt')
+        const next = new ButtonComponent(controls).setButtonText('Next excerpt')
+        const status = controls.createSpan({ cls: 'pm-headers-note', attr: { role: 'status' } })
+        let start = 0
+        let end = 0
+        const previousStarts: number[] = []
+        const showExcerpt = (): void => {
+          end = Math.min(text.length, start + BODY_PREVIEW)
+          if (/[\uDC00-\uDFFF]/.test(text.charAt(end))) end--
+          pre.setText(text.slice(start, end))
+          pre.scrollTop = 0
+          status.setText(`Showing ${NUMBER.format(start + 1)}–${NUMBER.format(end)} of ${NUMBER.format(text.length)}`)
+          previous.setDisabled(start === 0)
+          next.setDisabled(end === text.length)
+        }
+        previous.onClick(() => {
+          start = previousStarts.pop() ?? 0
+          showExcerpt()
+        })
+        next.onClick(() => {
+          if (end === text.length) return
+          previousStarts.push(start)
+          start = end
+          showExcerpt()
+        })
+        showExcerpt()
+      }
+      const showBody = (
+        body: { text: string; htmlText: string; htmlSource: string },
+        addSection: (title: string) => HTMLElement
+      ): void => {
+        if (/\S/.test(body.text)) showText(addSection('Plain text'), body.text)
+        if (/\S/.test(body.htmlText)) showText(addSection('Text extracted from the HTML — not rendered'), body.htmlText)
+        if (/\S/.test(body.htmlSource)) {
+          const disclosure = addSection('HTML').createEl('details', { cls: 'pm-phish-source' })
+          disclosure.createEl('summary', { text: 'View HTML source' })
+          disclosure.addEventListener('toggle', () => showText(disclosure, body.htmlSource), { once: true })
+        }
+        if (![body.text, body.htmlText, body.htmlSource].some((text) => /\S/.test(text))) {
+          addSection('Message body').createDiv({ cls: 'pm-headers-empty', text: 'No body text was available.' })
         }
       }
-      // Most readable first: on an HTML-only mail the first section is empty
-      // and the lure used to be somewhere inside several kilobytes of markup,
-      // past the preview cut.
-      const blocks = (b: { text: string; htmlText: string; htmlSource: string }): [string, string][] => [
-        ['Plain text', b.text.trim()],
-        ['Text extracted from the HTML — not rendered', b.htmlText.trim()],
-        ['HTML source — read, never rendered', b.htmlSource.trim()]
-      ]
-      for (const [title, trimmed] of blocks(report)) {
-        const body = section(title)
-        if (trimmed) showText(body, trimmed)
-        else body.createDiv({ cls: 'pm-headers-empty', text: 'Not recorded.' })
-      }
-      // An attached message's text is its own block under its own name, as in
-      // the report: joined to the outer text, the phisher's sentence read as
-      // the reporter's. The name is the sender's, so it sits in a span that
-      // keeps its case — the band's capitals would turn a ß into SS.
+      showBody(report, section)
       for (const f of report.forwarded) {
         const heading = panel.createEl('h4', {
           cls: 'pm-headers-h pm-headers-h--named',
@@ -584,12 +727,10 @@ export class PhishAnalysisView extends ItemView {
         })
         heading.createSpan({ cls: 'pm-headers-h-name', text: visibleName(f.origin) })
         const body = panel.createDiv('pm-headers-body')
-        const present = blocks(f).filter(([, trimmed]) => trimmed)
-        if (!present.length) body.createDiv({ cls: 'pm-headers-empty', text: 'Not recorded.' })
-        for (const [title, trimmed] of present) {
+        showBody(f, (title) => {
           body.createDiv({ cls: 'pm-headers-sub', text: title })
-          showText(body, trimmed)
-        }
+          return body.createDiv()
+        })
       }
       return
     }
@@ -669,6 +810,11 @@ export class PhishAnalysisView extends ItemView {
       // Facts can quote the sender's own words (a declared type), so they are
       // escaped as names are.
       for (const fact of attachment.facts) card.createDiv({ cls: 'pm-headers-flag', text: visibleName(fact) })
+      const { contentType, filename, sniffed, bytes } = attachment
+      const kind = previewKind(contentType, filename, sniffed, bytes)
+      const hasTextPreview =
+        bytes.length > 0 && kind === 'text' && !attachment.pdf && !attachment.office && !attachment.ole
+      if (hasTextPreview) this.renderPreview(card, attachment, kind)
       if (attachment.sha256) {
         hashRow(card, 'SHA-256', attachment.sha256)
         hashRow(card, 'SHA-1', attachment.sha1)
@@ -687,7 +833,7 @@ export class PhishAnalysisView extends ItemView {
           text: `found inside the file: ${visibleName(found)}`
         }))
       )
-      if (!this.renderStructure(card, attachment)) this.renderPreview(card, attachment)
+      if (!hasTextPreview && !this.renderStructure(card, attachment)) this.renderPreview(card, attachment, kind)
     })
   }
 
@@ -818,9 +964,12 @@ export class PhishAnalysisView extends ItemView {
     })
   }
 
-  private renderPreview(card: HTMLElement, attachment: PhishReport['attachments'][number]): void {
+  private renderPreview(
+    card: HTMLElement,
+    attachment: PhishReport['attachments'][number],
+    kind: ReturnType<typeof previewKind>
+  ): void {
     if (!attachment.bytes.length) return
-    const kind = previewKind(attachment.contentType, attachment.filename, attachment.sniffed, attachment.bytes)
     if (kind === 'image') {
       const url = imageDataUrl(attachment.bytes, attachment.sniffed)
       if (!url) {
@@ -843,12 +992,17 @@ export class PhishAnalysisView extends ItemView {
       return
     }
     if (kind === 'text') {
-      const { text, truncated } = previewText(attachment.bytes)
-      card.createEl('pre', { cls: 'pm-headers-pre', text })
-      card.createDiv({
-        cls: 'pm-headers-note',
-        text: truncated ? 'Read as text, never rendered. Cut at 20,000 characters.' : 'Read as text, never rendered.'
-      })
+      const { text, truncated, unsupportedCharset } = previewText(attachment.bytes, undefined, attachment.charset)
+      const preview = card.createDiv('pm-phish-attachment-preview')
+      preview.createDiv({ cls: 'pm-headers-sub', text: 'Text preview' })
+      preview.createEl('pre', { cls: 'pm-headers-pre', text })
+      if (truncated) preview.createDiv({ cls: 'pm-headers-note', text: 'Showing the first 20,000 bytes as text.' })
+      if (unsupportedCharset) {
+        preview.createDiv({
+          cls: 'pm-headers-note',
+          text: `Preview fell back to UTF-8. Unsupported charset: ${visibleName(attachment.charset ?? '')}.`
+        })
+      }
       return
     }
     card.createEl('pre', { cls: 'pm-headers-pre pm-att-hex', text: hexDump(attachment.bytes) })
@@ -866,6 +1020,9 @@ export class PhishAnalysisView extends ItemView {
     this.debounce = null
     this.runId++
     this.tabStrip = null
+    this.input = null
+    this.loadNote = null
+    this.refresh = null
     this.contentEl.empty()
   }
 }
@@ -883,7 +1040,13 @@ class EmlPickerModal extends SuggestModal<TFile> {
 
   getSuggestions(query: string): TFile[] {
     const q = query.toLowerCase().trim()
-    return q ? this.files.filter((f) => f.path.toLowerCase().includes(q)) : this.files
+    const matches: TFile[] = []
+    for (const file of this.files) {
+      if (!file.path.toLowerCase().includes(q)) continue
+      matches.push(file)
+      if (matches.length === FILE_SUGGESTION_LIMIT) break
+    }
+    return matches
   }
 
   renderSuggestion(file: TFile, el: HTMLElement): void {

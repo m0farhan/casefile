@@ -89,15 +89,21 @@ export function imageDataUrl(bytes: Uint8Array, sniffed: string): string {
 }
 
 /** Decoded text for the source view, capped and told when it was cut. */
-export function previewText(bytes: Uint8Array, limit = 20_000): { text: string; truncated: boolean } {
+export function previewText(
+  bytes: Uint8Array,
+  limit = 20_000,
+  charset = 'utf-8'
+): { text: string; truncated: boolean; unsupportedCharset?: boolean } {
+  const truncated = bytes.length > limit
   const slice = bytes.subarray(0, limit)
-  let text = ''
+  // Streaming holds back an incomplete final character at the preview boundary.
+  let decoder: TextDecoder
   try {
-    text = new TextDecoder('utf-8').decode(slice)
+    decoder = new TextDecoder(charset)
   } catch {
-    text = ''
+    return { text: new TextDecoder().decode(slice, { stream: truncated }), truncated, unsupportedCharset: true }
   }
-  return { text, truncated: bytes.length > limit }
+  return { text: decoder.decode(slice, { stream: truncated }), truncated }
 }
 
 /**

@@ -515,7 +515,7 @@ export class StyleguideView extends ItemView {
         onRowClick: noop
       })
       new ExpandCell(tr.el, { hasSubtasks: task.subtasks.length > 0, collapsed: false, onToggle: noop })
-      new SelectCell(tr.el, { checked: props.isSelected, onClick: noop })
+      new SelectCell(tr.el, { checked: props.isSelected, title: task.title, onClick: noop })
       tr.el.createEl('td', { cls: 'pm-table-cell-title', text: task.title })
       new StatusCell(tr.el, { task, statuses: DEFAULT_STATUSES, onChange: noop })
       new SeverityCell(tr.el, { task, severities: DEFAULT_SEVERITIES, onChange: noop })

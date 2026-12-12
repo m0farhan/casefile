@@ -25,15 +25,14 @@ trail, hand over cleanly.
   title, with recently opened cases listed first
 - Issue types with epic pills; per-board statuses and custom fields
 - Kanban with swimlanes, WIP limits (editable in settings), collapsible
-  columns that still accept drops, and buckets + backlog for planning
+  columns that still accept drops, and a flat backlog for scanning tickets
 - Table view with sorting, inline editing, and bulk actions — including bulk
   set-severity / set-verdict for alert storms
 - Query bar with a JQL-lite grammar (`sev:>=high sla:breached ioc:evil[.]com`),
   a built-in syntax popover, live match counts, and saved views
-- Right-leaf task detail panel with debounced autosave: open any case there
-  ("Open in sidebar" in the case dialog or its right-click menu) to keep the
-  board or the note in view while you work it. It follows the case note in
-  front and picks up changes made to the case elsewhere. Gantt and dashboard views for the bigger picture
+- Tickets open in a dialog. Choose **Open in new tab** to open the Markdown note
+  with its autosaving ticket details alongside it. Gantt and dashboard views
+  show the broader board.
 - Auto-archive: closed cases move into their board's `Tasks/Archive/` folder a
   set number of days after they were closed. Off by default (0 days); the
   file is moved, never deleted, and a case with no completion date is never
@@ -85,8 +84,10 @@ trail, hand over cleanly.
   severity, indicators and times the alert states read from its text. The
   detection stamp is taken only from a field the alert labels as the alert
   or detection time, never from the event's own time.
-- Phishing analyser: paste an email's headers or the whole message, or load
-  a `.eml` from the vault, and read it in its own tab. It is read offline as
+- Phishing analyser: paste an email or its headers, open or drop a local `.eml`,
+  or load one from the vault. The Triage tab shows authentication claims and
+  their asserting servers, with shortcuts to delivery hops and evidence.
+  Draft a case to review the captured evidence before saving it. The email is read offline as
   data: its HTML is shown as source, no link is resolved, and nothing in it
   is fetched or run. Attached PDFs, Office files and ZIP archives are read the
   same way: their links, scripts, embedded files and page text are listed,

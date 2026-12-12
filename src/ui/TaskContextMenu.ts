@@ -1,11 +1,10 @@
 import { Menu, Notice } from 'obsidian'
 import type PMPlugin from '../main'
 import type { Task, Project } from '../types'
-import { BUCKETS } from '../types'
 import { safeAsync } from '../utils'
 import { guardVerdictOnClose } from '../soc/verdictGuard'
 import { renderStatusDot } from './StatusBadge'
-import { openTaskModal, openTaskDetailPanel, confirmDialog, confirmDuplicateSubtasks } from './ModalFactory'
+import { openTaskModal, openCaseNote, confirmDialog, confirmDuplicateSubtasks } from './ModalFactory'
 import { showUndoNotice } from './undoNotice'
 import { toggleTaskFlag } from './flagOps'
 import { copyCaseReport, generateCaseReport } from '../soc/caseReport'
@@ -33,14 +32,12 @@ export function buildTaskContextMenu(menu: Menu, task: Task, ctx: TaskMenuContex
         })
       })
   )
-  // The board stays in view; the panel autosaves. Only a saved task has a
-  // page the panel can open, and with tasks opening there already, Edit does this.
-  if (task.filePath && ctx.plugin.settings.openTaskIn !== 'panel') {
+  if (task.filePath) {
     menu.addItem((item) =>
       item
-        .setTitle('Open in sidebar')
-        .setIcon('panel-right')
-        .onClick(() => openTaskDetailPanel(ctx.plugin, ctx.project, task.id))
+        .setTitle('Open in new tab')
+        .setIcon('file-text')
+        .onClick(() => openCaseNote(ctx.plugin, ctx.project, task))
     )
   }
   menu.addItem((item) =>
@@ -96,23 +93,6 @@ export function buildTaskContextMenu(menu: Menu, task: Task, ctx: TaskMenuContex
               const extra = await guardVerdictOnClose(ctx.plugin, ctx.project, task, s.id)
               if (extra === null) return
               await ctx.plugin.store.updateTask(ctx.project, task.id, { status: s.id, ...extra })
-              await ctx.onRefresh()
-            })
-          )
-      )
-    }
-  })
-  menu.addItem((item) => {
-    item.setTitle('Move to bucket').setIcon('inbox')
-    const sub = (item as unknown as { setSubmenu: () => Menu }).setSubmenu()
-    for (const bucket of BUCKETS) {
-      sub.addItem((bi) =>
-        bi
-          .setTitle(bucket.label)
-          .setChecked(task.bucket === bucket.id)
-          .onClick(
-            safeAsync(async () => {
-              await ctx.plugin.store.updateTask(ctx.project, task.id, { bucket: bucket.id })
               await ctx.onRefresh()
             })
           )

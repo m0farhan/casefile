@@ -460,6 +460,7 @@ export default class PMPlugin extends Plugin {
     // and editing DEFAULT_SETTINGS itself changed what "the defaults" meant.
     const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
     this.settings = Object.assign(clone(DEFAULT_SETTINGS), saved ?? {})
+    Reflect.deleteProperty(this.settings, 'openTaskIn')
     // Trust boundary: a hand-edited data.json, or a drag dropped on the wrong
     // list, can leave a null or a stray value in a palette, and every loop
     // below and every render reads `.id` — one null kept the plugin from
@@ -736,7 +737,7 @@ export default class PMPlugin extends Plugin {
     }
   }
 
-  /** Reveal the right-leaf case timeline for a task, reusing its leaf when one is open (openTaskDetailPanel idiom). */
+  /** Reveal the case timeline in the right sidebar, reusing an existing timeline tab. */
   openCaseTimeline(project: Project, task: Task): void {
     void (async () => {
       const leaf =

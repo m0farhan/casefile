@@ -1,7 +1,6 @@
 import { normalizePath, type App } from 'obsidian'
 import type PMPlugin from '../main'
 import type { Project, SeverityConfig, SlaPolicy, StatusConfig, Task, VerdictConfig } from '../types'
-import { BUCKETS } from '../types'
 import { flattenTasks } from '../store/TaskTreeOps'
 import { quoteUntrusted } from './emailHeaders'
 import { OWN_ASSET_SUFFIX, assetRule, defangIoc, detailValueShown } from './ioc'
@@ -94,9 +93,7 @@ export function composeCaseReport(task: Task, ctx: CaseReportContext): string {
     : 'none recorded'
 
   let summary = `Status ${statusLabel} · severity ${severityLabel} · verdict ${verdictLabel}`
-  if (task.bucket !== 'none') {
-    summary += ` · bucket ${BUCKETS.find((b) => b.id === task.bucket)?.label ?? task.bucket}`
-  }
+
   if (task.flagged) summary += ' · flagged'
 
   const lines: string[] = [`# ${inertLine(task.key ? `${task.key} ${task.title}` : task.title)}`, '', summary, '']
